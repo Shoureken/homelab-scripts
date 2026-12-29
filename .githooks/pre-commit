@@ -1,0 +1,14 @@
+#!/bin/sh
+# Stops a commit that adds a private value. Turn it on in each clone:
+#   git config core.hooksPath .githooks
+# Your own values go in .private-values (not in git), one per line.
+added=$(git diff --cached -U0 --no-color | grep '^+' || true)
+bad=0
+if [ -s .private-values ]; then
+  if printf '%s\n' "$added" | grep -inF -f .private-values; then bad=1; fi
+else
+  echo "warning: no .private-values file, so your own values are not checked" >&2
+fi
+if git diff --cached -U0 --no-color -- . ':!tests' | grep '^+' |
+  grep -nE "(PASSWORD|TOKEN|SECRET)[A-Z_]*=[\"']?[A-Za-z0-9]"; then bad=1; fi
+[ "$bad" = 0 ] || { echo "Commit stopped: private value in the lines above." >&2; exit 1; }
