@@ -9,7 +9,8 @@ OPENWRT_SCRIPT=$SCRIPT_DIR/openwrt-add-host.sh
 TRAEFIK_SCRIPT=$SCRIPT_DIR/traefik-add-route.sh
 
 . "$SCRIPT_DIR/homelab-env.sh"
-need HOMELAB_TRAEFIK_CTID HOMELAB_BASE_DOMAIN HOMELAB_DEV_DOMAIN
+# all of it now, so it cannot stop halfway, after OpenWrt is changed
+need $OPENWRT_SETTINGS $TRAEFIK_SETTINGS
 TRAEFIK_CTID=$HOMELAB_TRAEFIK_CTID
 CONF_DIR=/etc/traefik/conf.d   # same as in traefik-add-route.sh
 BASE_DOMAIN=$HOMELAB_BASE_DOMAIN
@@ -38,6 +39,7 @@ ask ctid "LXC ID"
 [[ $ctid =~ ^[0-9]+$ ]] || die "LXC ID must be numeric"
 conf=/etc/pve/lxc/$ctid.conf
 [[ -f $conf ]] || die "$conf not found"
+need_vpn "$conf"
 hostname=$(sed -n 's/^hostname:[[:space:]]*//p' "$conf" | head -n1)
 [[ -n $hostname ]] || die "no hostname found in $conf"
 

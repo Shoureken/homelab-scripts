@@ -2,7 +2,7 @@
 # Records are written to every server in HOMELAB_PIHOLE_SERVERS. If your Pi-holes are kept
 # in sync (nebula-sync for example), list only the primary.
 . "$(dirname "${BASH_SOURCE[0]}")/homelab-env.sh"
-need HOMELAB_PIHOLE_SERVERS HOMELAB_DEV_DOMAIN PIHOLE_PASSWORD
+need $PIHOLE_SETTINGS
 read -ra PIHOLE_SERVERS <<<"$HOMELAB_PIHOLE_SERVERS"
 DEV_DOMAIN=$HOMELAB_DEV_DOMAIN
 

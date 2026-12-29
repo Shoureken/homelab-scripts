@@ -7,7 +7,7 @@
 set -euo pipefail
 
 . "$(dirname "${BASH_SOURCE[0]}")/homelab-env.sh"
-need HOMELAB_OPENWRT_CTID HOMELAB_LAN_PREFIX HOMELAB_VMBR1_PREFIX
+need $OPENWRT_SETTINGS
 OPENWRT_CTID=$HOMELAB_OPENWRT_CTID
 NET_VMBR1_PREFIX=$HOMELAB_VMBR1_PREFIX
 NET_VPN_PREFIX=${HOMELAB_VPN_PREFIX-}   # only needed for guests on vmbrVPN
@@ -44,6 +44,7 @@ ask ctid "LXC ID"
 [[ $ctid =~ ^[0-9]+$ ]] || die "LXC ID must be numeric"
 conf=/etc/pve/lxc/$ctid.conf
 [[ -f $conf ]] || die "$conf not found"
+need_vpn "$conf"
 
 # Only the main section; snapshot sections ([name]) repeat the net lines.
 main=$(sed '/^\[/,$d' "$conf")
@@ -103,7 +104,6 @@ for n in "${nets[@]}"; do
     ip=$NET_VMBR1_PREFIX.$suffix; name=$hostname
     ssh_ip=$ip
   else
-    need HOMELAB_VPN_PREFIX
     ip=$NET_VPN_PREFIX.$suffix; name=$hostname-vpn
     [[ -n $ssh_ip ]] || ssh_ip=$ip
   fi

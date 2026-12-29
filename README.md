@@ -29,6 +29,7 @@ certain commit or tag instead of `main`.
 
 Saved for the current user in `~/.config/homelab-scripts/env`, which only that user can read.
 `.profile` and `.bashrc` or `.zshrc` load it. The password is stored as plain text.
+Every script checks that all the settings it needs are there before it does anything.
 
 | Variable | Example |
 |---|---|
@@ -55,8 +56,9 @@ Saved for the current user in `~/.config/homelab-scripts/env`, which only that u
 ```sh
 git config core.hooksPath .githooks   # once per clone
 sh tests/install_test.sh
+bash tests/settings_test.sh
 ```
 
 The hook stops commits that contain a password or a line from `.private-values`, a file you
 keep outside git with your own domain and addresses. To add a setting, add a line to
-`SETTINGS` in `install.sh`.
+`SETTINGS` in `install.sh`, and to the script's `need` line or its list in `homelab-env.sh`.
