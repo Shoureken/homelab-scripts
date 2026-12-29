@@ -21,6 +21,9 @@ sh -c "$(curl -fsSL https://raw.githubusercontent.com/Shoureken/homelab-scripts/
 ```
 
 It asks for each setting, shows the current value in brackets, and keeps it if you press Enter.
+On a Proxmox host it lists the containers, networks and backup storages it finds, so you can
+pick a number. A value that cannot be right, such as a storage the host does not have, is
+asked again.
 Scripts go to `~/scripts` (`HOMELAB_SCRIPTS_DIR` changes that). Replaced ones are kept in
 `~/scripts/.backup/`; your other files there are not touched. `HOMELAB_REF` installs a
 certain commit or tag instead of `main`.
@@ -60,5 +63,5 @@ bash tests/settings_test.sh
 ```
 
 The hook stops commits that contain a password or a line from `.private-values`, a file you
-keep outside git with your own domain and addresses. To add a setting, add a line to
-`SETTINGS` in `install.sh`, and to the script's `need` line or its list in `homelab-env.sh`.
+keep outside git with your own domain and addresses. To add a setting, add a line with
+its type to `SETTINGS` in `install.sh`, and to the script's `need` line or its list in `homelab-env.sh`.

@@ -7,18 +7,19 @@ set -eu
 
 REPO=Shoureken/homelab-scripts
 
-# One "NAME|question" per line. To add a setting: add a line here and use $NAME in the script.
-SETTINGS='HOMELAB_BASE_DOMAIN|Domain for services, e.g. local.example.com
-HOMELAB_DEV_DOMAIN|Domain for device addresses, e.g. dev.example.com
-HOMELAB_TRAEFIK_CTID|Traefik LXC ID
-HOMELAB_TRAEFIK_HOST|DNS name of Traefik, e.g. traefik.local.example.com
-HOMELAB_OPENWRT_CTID|OpenWrt LXC ID
-HOMELAB_LAN_PREFIX|Home LAN network (vmbr0), first three numbers, e.g. 192.168.0
-HOMELAB_VMBR1_PREFIX|vmbr1 network, first three numbers
-HOMELAB_VPN_PREFIX|vmbrVPN network, first three numbers (empty if there is none)
-HOMELAB_PIHOLE_SERVERS|Pi-hole address (several: separate with spaces)
-PIHOLE_PASSWORD|Pi-hole web password
-HOMELAB_BACKUP_STORAGE|Proxmox storage for backups before app updates'
+# One "NAME|type|question" per line. To add a setting: add a line here and use $NAME in the script.
+# The types are in options() and problem(). OpenWrt comes before the networks, which are read from it.
+SETTINGS='HOMELAB_OPENWRT_CTID|lxc:openwrt|OpenWrt LXC ID
+HOMELAB_TRAEFIK_CTID|lxc:traefik|Traefik LXC ID
+HOMELAB_TRAEFIK_HOST|domain|DNS name of Traefik, e.g. traefik.local.example.com
+HOMELAB_BASE_DOMAIN|domain|Domain for services, e.g. local.example.com
+HOMELAB_DEV_DOMAIN|domain|Domain for device addresses, e.g. dev.example.com
+HOMELAB_LAN_PREFIX|lan:vmbr0|Home LAN network (vmbr0), first three numbers of the address
+HOMELAB_VMBR1_PREFIX|net:vmbr1|vmbr1 network, first three numbers of the address
+HOMELAB_VPN_PREFIX|net:vmbrVPN|vmbrVPN network, first three numbers of the address (leave empty if there is none)
+HOMELAB_PIHOLE_SERVERS|ips|Pi-hole IP address, without http:// (several: separate with spaces)
+PIHOLE_PASSWORD|text|Pi-hole web password
+HOMELAB_BACKUP_STORAGE|storage|Proxmox storage for backups before app updates'
 
 die() { echo "Error: $*" >&2; exit 1; }
 
@@ -28,21 +29,119 @@ saved() {
   (unset "$1"; . "$ENV_FILE"; eval "printf '%s' \"\${$1-}\"")
 }
 
-# ask NAME "question": sets and exports NAME; an empty answer keeps the current value
+# first three numbers of the addresses in "ip -4 -o addr" output
+prefixes() { awk '{split($4, a, "."); print a[1] "." a[2] "." a[3]}' | sort -u; }
+
+guests() { pct list 2>/dev/null </dev/null | awk 'NR > 1 {print $1 "|" $NF}'; }
+
+# options type: what this Proxmox host offers, one "value|label" per line; nothing if unknown
+options() {
+  case $1 in
+    lxc:*)
+      # the containers with that name, or all of them if there is none
+      guests | grep -i "|.*${1#*:}" || guests
+      ;;
+    storage) pvesm status --content backup 2>/dev/null </dev/null | awk 'NR > 1 {print $1 "|" $2 ", " $3}' ;;
+    lan:*) ip -4 -o addr show dev "${1#*:}" 2>/dev/null | prefixes | sed "s/\$/|${1#*:} on this host/" ;;
+    net:*)
+      # OpenWrt is the gateway of these networks: read its address on that bridge
+      dev=$(pct config "${HOMELAB_OPENWRT_CTID:-0}" 2>/dev/null </dev/null |
+        grep -E "^net[0-9]+:.*bridge=${1#*:}(,|\$)" | sed 's/.*name=\([^,]*\).*/\1/' | head -n 1)
+      [ -n "$dev" ] || return 0
+      pct exec "$HOMELAB_OPENWRT_CTID" -- ip -4 -o addr show dev "$dev" 2>/dev/null </dev/null |
+        prefixes | sed "s/\$/|${1#*:} on OpenWrt/"
+      ;;
+  esac
+}
+
+# problem type value: says what is wrong with a value; nothing if it is fine
+problem() {
+  case $1 in
+    lxc:*)
+      all=$(guests)
+      if [ -n "$all" ]; then
+        printf '%s\n' "$all" | grep -q "^$2|" || echo "there is no LXC with that ID on this host"
+      else
+        case $2 in *[!0-9]*) echo "it must be a number" ;; esac
+      fi
+      ;;
+    lan:* | net:* | storage)
+      # what the host reports is right; without it only the form can be checked
+      if [ -n "$choices" ]; then
+        printf '%s\n' "$choices" | cut -d'|' -f1 | grep -qxF -e "$2" || echo "this host does not have it"
+      elif [ "$1" != storage ]; then
+        printf '%s\n' "$2" | grep -qE '^[0-9]{1,3}(\.[0-9]{1,3}){2}$' || echo "it must be three numbers, such as 10.0.0"
+      fi
+      ;;
+    ips)
+      printf '%s\n' "$2" | grep -qE '^ *[0-9]{1,3}(\.[0-9]{1,3}){3}( +[0-9]{1,3}(\.[0-9]{1,3}){3})* *$' ||
+        echo "it must be an IP address, such as 10.0.0.2"
+      ;;
+    domain)
+      printf '%s\n' "$2" | grep -qE '^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$' ||
+        echo "it must be a name such as local.example.com, without http://"
+      ;;
+  esac
+}
+
+# ask NAME type "question": sets and exports NAME; an empty answer keeps the value in brackets
 ask() {
-  eval "current=\${$1-}"
-  [ -n "$current" ] || current=$(saved "$1")
+  # the saved value is the one the scripts use; this shell may still have an older one
+  current=$(saved "$1")
+  [ -n "$current" ] || eval "current=\${$1-}"
+  choices=$(options "$2" || true)
+  default=$current
+  echo
   if [ -n "$current" ]; then
-    printf '%s [%s]: ' "$2" "$current"
-  else
-    printf '%s (not set): ' "$2"
+    wrong=$(problem "$2" "$current")
+    if [ -n "$wrong" ]; then
+      echo "The current value '$current' cannot be used: $wrong."
+      default=
+    fi
   fi
-  answer=
-  IFS= read -r answer || echo
-  [ -n "$answer" ] || answer=$current
+  if [ -z "$default" ] && [ -n "$choices" ] && [ "$(printf '%s\n' "$choices" | wc -l)" -eq 1 ]; then
+    default=${choices%%|*}
+  fi
+  if [ -n "$choices" ]; then
+    echo "$3:"
+    printf '%s\n' "$choices" | awk -F'|' '{printf "  %d) %s  (%s)\n", NR, $1, $2}'
+    question="Number from the list"
+    case $2 in lxc:*) question="Number from the list, or another LXC ID" ;; esac
+  else
+    question=$3
+  fi
+
+  while :; do
+    printf '%s [%s]: ' "$question" "${default:-not set}"
+    eof=
+    IFS= read -r answer || eof=1
+    if [ -z "$answer" ]; then
+      answer=$default
+      if [ -n "$eof" ]; then
+        echo
+        answer=${default:-$current}
+        break
+      fi
+      [ -n "$answer" ] || [ -z "$current" ] || { echo "  a new value is needed"; continue; }
+      break
+    fi
+    if [ -n "$choices" ] && ! printf '%s\n' "$choices" | cut -d'|' -f1 | grep -qxF -e "$answer"; then
+      # not a value from the list, so maybe its number
+      picked=$(printf '%s\n' "$choices" | awk -F'|' -v n="$answer" 'NR "" == n "" {print $1}')
+      answer=${picked:-$answer}
+    fi
+    wrong=$(problem "$2" "$answer")
+    [ -n "$wrong" ] || break
+    echo "  '$answer' cannot be used: $wrong"
+    [ -z "$eof" ] || { answer=${default:-$current}; break; }
+  done
   eval "$1=\$answer"
   export "$1"
-  [ -n "$answer" ] || echo "  $1 left empty; run this again to set it" >&2
+  if [ -n "$answer" ]; then
+    [ -z "$choices" ] || echo "  -> $answer"
+  else
+    echo "  left empty; run this again to set it"
+  fi
 }
 
 # save NAME: writes NAME to the env file, replacing the old value
@@ -81,8 +180,8 @@ main() {
   src=$1
 
   echo "Press Enter to keep the value in [brackets]."
-  while IFS='|' read -r name question <&3; do
-    ask "$name" "$question"
+  while IFS='|' read -r name type question <&3; do
+    ask "$name" "$type" "$question"
   done 3<<EOF
 $SETTINGS
 EOF
@@ -90,9 +189,10 @@ EOF
   mkdir -p "$(dirname "$ENV_FILE")"
   [ -f "$ENV_FILE" ] || : >"$ENV_FILE"
   chmod 600 "$ENV_FILE"
-  while IFS='|' read -r name question; do save "$name"; done <<EOF
+  while IFS='|' read -r name type question; do save "$name"; done <<EOF
 $SETTINGS
 EOF
+  echo
   echo "Values saved in $ENV_FILE"
   case ${SHELL-} in
     */zsh) load_from "$HOME/.zshrc" ;;
