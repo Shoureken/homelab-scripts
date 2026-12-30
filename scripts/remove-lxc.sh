@@ -3,7 +3,7 @@
 #   1. a last backup, protected, on HOMELAB_BACKUP_STORAGE
 #   2. its Pi-hole records, Traefik routes, and OpenWrt leases, forwards and DNS entries
 #   3. the LXC itself
-# It first checks and shows everything, then asks yes or no for each step, and only then starts.
+# It first checks everything, then asks three questions (records, LXC, backup), and only then starts.
 # If the backup fails, nothing is deleted.
 #   remove-lxc.sh [--dry-run] [LXC ID]     --dry-run only shows the plan
 set -euo pipefail
@@ -220,34 +220,26 @@ protected_backup() {
 # Is there room and a place for the backup?
 free=$(pvesm status --storage "$STORAGE" --content backup | awk 'NR == 2 && $3 == "active" {printf "%.0f", $6 / 1048576}') || free=
 [[ -n $free ]] || die "storage $STORAGE is not active or does not accept backups"
-recent=$(protected_backup $(($(date +%s) - 86400))) || die "cannot list the backups on $STORAGE"
 
 # "how many|how many protected|date of the newest" of the backups this LXC already has there
 existing=$(pvesh get "/nodes/$(hostname -s)/storage/$STORAGE/content" --content backup --vmid "$ctid" --output-format json |
   perl -MJSON::PP -MPOSIX=strftime -0777 -ne 'my @b = sort { $b->{ctime} <=> $a->{ctime} } @{decode_json($_)};
-    print scalar(@b), "|", scalar(grep { $_->{protected} } @b), "|", @b ? strftime("%Y-%m-%d %H:%M", localtime $b[0]->{ctime}) : ""')
+    print scalar(@b), "|", scalar(grep { $_->{protected} } @b), "|", @b ? strftime("%Y-%m-%d %H:%M", localtime $b[0]->{ctime}) : ""') ||
+  die "cannot list the backups on $STORAGE"
 IFS='|' read -r n_backups n_protected newest <<<"$existing"
 
-# What each step is about, shown right above its question
-about_backup() {
-  echo "1. LAST BACKUP, protected, on $STORAGE ($free GiB free)"
-  if ((n_backups)); then
-    echo "  NOTICE: $n_backups backup(s) of this LXC already exist there, $n_protected protected. The newest is from $newest."
-    echo "  They are kept."
-    [[ -z $recent ]] || echo "  A protected one from the last 24 hours: $recent"
-  else
-    echo "  NOTICE: there is no backup of this LXC on $STORAGE yet."
-  fi
-  echo "  In the backup:"
-  grep -E '^(rootfs|mp[0-9]+: [^/])' <<<"$main" | sed 's/^/    /'
-  if [[ -n $binds ]]; then
-    echo "  NOT in the backup, and not deleted either (folders on this host):"
-    sed 's/^/    /' <<<"$binds"
-  fi
+# What each question is about, shown right above it
+about_records() {
+  echo "1. RECORDS OF LXC $ctid ($hostname)"
+  about_dns
+  echo "  Traefik files:"
+  show "${route_info[@]}"
+  echo "  OpenWrt static IPs, DNS entries and firewall rules:"
+  show "${owrt_del[@]#*|}"
 }
 about_dns() {
   local r s key entry
-  echo "2. PI-HOLE DNS RECORDS"
+  echo "  Pi-hole DNS records:"
   ((${#dns_del[@]})) || show
   for r in "${dns_del[@]}"; do
     IFS='|' read -r s key entry <<<"$r"
@@ -256,12 +248,25 @@ about_dns() {
     show "$r"
   done
 }
-about_routes() { echo "3. TRAEFIK FILES"; show "${route_info[@]}"; }
-about_owrt() { echo "4. OPENWRT STATIC IPS, DNS ENTRIES AND FIREWALL RULES"; show "${owrt_del[@]#*|}"; }
 about_lxc() {
-  echo "5. LXC $ctid ($hostname), with its disks"
+  echo "2. LXC $ctid ($hostname)"
+  echo "  Deleted with it:"
   grep -E '^(rootfs|mp[0-9]+: [^/])' <<<"$main" | sed 's/^/    /'
-  ((snapshots == 0)) || echo "    and its $snapshots snapshot(s), which are not in the backup"
+  ((snapshots == 0)) || echo "    $snapshots snapshot(s)"
+  if [[ -n $binds ]]; then
+    echo "  Not deleted (folders on this host):"
+    sed 's/^/    /' <<<"$binds"
+  fi
+}
+about_backup() {
+  echo "3. LAST BACKUP, protected, on $STORAGE ($free GiB free)"
+  if ((n_backups)); then
+    echo "  NOTICE: $n_backups backup(s) of this LXC already exist there, $n_protected protected. The newest is from $newest."
+  else
+    echo "  NOTICE: there is no backup of this LXC on $STORAGE yet."
+  fi
+  [[ -z $binds ]] || echo "  The folders on this host are not in the backup."
+  ((snapshots == 0)) || echo "  The snapshots are not in the backup."
 }
 
 echo
@@ -273,30 +278,25 @@ if ((${#owrt_note[@]} + ${#route_note[@]})); then
 fi
 echo
 if [[ -n $dry ]]; then
-  for a in about_backup about_dns about_routes about_owrt about_lxc; do $a; echo; done
+  for a in about_records about_lxc about_backup; do $a; echo; done
   echo "Dry run: nothing changed."
   exit 0
 fi
 
 # 5) All the questions; nothing changes before the last answer
-do_backup= do_dns= do_route= do_owrt= do_lxc=
-about_backup
-if yes "  Make this backup?"; then do_backup=1; fi
-echo; about_dns
-if ((${#dns_del[@]})) && yes "  Delete these DNS records (${#dns_del[@]})?"; then do_dns=1; fi
-echo; about_routes
-if ((${#route_del[@]})) && yes "  Delete these files (${#route_del[@]})?"; then do_route=1; fi
-echo; about_owrt
-if ((${#owrt_del[@]})) && yes "  Delete these entries (${#owrt_del[@]})?"; then do_owrt=1; fi
+do_records= do_lxc= do_backup=
+n_records=$((${#dns_del[@]} + ${#route_del[@]} + ${#owrt_del[@]}))
+about_records
+if ((n_records)) && yes "  Delete these records ($n_records)?"; then do_records=1; fi
 echo; about_lxc
-if [[ -n $do_backup$recent ]]; then
-  if yes "  Delete LXC $ctid ($hostname)?"; then do_lxc=1; fi
-elif yes "  Delete LXC $ctid ($hostname) WITHOUT a last backup (newest: ${newest:-none})?"; then
+if yes "  Delete LXC $ctid ($hostname)?"; then
   do_lxc=1
+  echo; about_backup
+  if yes "  Make a last backup before removal?"; then do_backup=1; fi
 fi
-[[ -n $do_backup$do_dns$do_route$do_owrt$do_lxc ]] || { echo "Nothing to do."; exit 0; }
+[[ -n $do_records$do_lxc ]] || { echo "Nothing to do."; exit 0; }
 
-# 6) Backup. If the LXC goes too, it is stopped first so nothing is written after the backup.
+# 6) Backup. The LXC is stopped first, so nothing is written after the backup.
 restart() { [[ -z $do_lxc || -z $running ]] || pct start "$ctid" || echo "WARNING: LXC $ctid is stopped" >&2; }
 echo
 if [[ -n $do_lxc && -n $running ]]; then
@@ -308,12 +308,10 @@ if [[ -n $do_backup ]]; then
   echo "=== Backup ==="
   start=$(date +%s)
   vzdump "$ctid" --storage "$STORAGE" --mode stop --compress zstd --protected 1 --remove 0 \
-    --notes-template '{{vmid}} {{guestname}}: last backup before removal' ||
+    --notes-template '{{vmid}} {{guestname}} last backup before removal' ||
     { restart; die "backup failed; nothing deleted"; }
   backup=$(protected_backup "$start") || backup=
   [[ -n $backup ]] || { restart; die "no protected backup found on $STORAGE; nothing deleted"; }
-elif [[ -n $do_lxc ]]; then
-  backup=$recent
 fi
 if [[ -n $backup ]]; then
   file=$(pvesm path "$backup" 2>/dev/null || true)
@@ -323,7 +321,6 @@ if [[ -n $backup ]]; then
   fi
   echo "Backup is good: $backup"
 fi
-if [[ -z $do_dns$do_route$do_owrt$do_lxc ]]; then echo "Done."; exit 0; fi
 
 # 7) Records. The plan was made before the backup; stop if something changed since.
 stopped_msg="Fix the problem and run this again."
@@ -336,10 +333,7 @@ saved=$HOME/removed-lxc/$ctid-$hostname-$(date +%Y%m%d-%H%M%S)
 (umask 077; mkdir -p "$saved")
 cp "$conf" "$saved/"
 printf 'backup: %s\n%s\n' "${backup:-none}" "$planned" >"$saved/records.txt"
-# Only what was answered with yes
-[[ -n $do_dns ]] || dns_del=()
-[[ -n $do_route ]] || route_del=()
-[[ -n $do_owrt ]] || owrt_del=()
+[[ -n $do_records ]] || dns_del=() route_del=() owrt_del=()
 for f in "${route_del[@]}"; do
   pct pull "$HOMELAB_TRAEFIK_CTID" "$CONF_DIR/$f" "$saved/$f" && [[ -s $saved/$f ]] ||
     { restart; die "could not copy $f from Traefik; nothing deleted"; }
@@ -348,17 +342,17 @@ echo "Copies of the settings are in $saved"
 
 # Pi-hole first and leases last: a second run still finds everything it needs
 echo
-[[ -z $do_dns ]] || echo "=== Pi-hole ==="
+((${#dns_del[@]} == 0)) || echo "=== Pi-hole ==="
 for r in "${dns_del[@]}"; do
   IFS='|' read -r s key entry <<<"$r"
   pihole_remove "$s" "$key" "$entry" || die "Pi-hole step failed. $stopped_msg"
 done
-[[ -z $do_route ]] || echo "=== Traefik ==="
+((${#route_del[@]} == 0)) || echo "=== Traefik ==="
 for f in "${route_del[@]}"; do
   traefik rm "$CONF_DIR/$f" || die "Traefik step failed. $stopped_msg"
   echo "deleted: $f"
 done
-[[ -z $do_owrt ]] || echo "=== OpenWrt ==="
+((${#owrt_del[@]} == 0)) || echo "=== OpenWrt ==="
 # from the last to the first: deleting one changes the numbers of those after it
 for ((i = ${#owrt_del[@]} - 1; i >= 0; i--)); do
   owrt uci delete "${owrt_del[i]%%|*}" ||

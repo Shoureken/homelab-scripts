@@ -66,6 +66,7 @@ case "$a" in
   *POST*) echo '{"session":{"sid":"abc"}}' ;;
   *DELETE*api/auth*) ;;
   *DELETE*) echo "pihole ${a##*/api/config/}" >>$T/s/log; echo -n 204 ;;
+  *hosts | *cnameRecords) [[ -z ${HIDE-} ]] || { echo '{}'; exit; } ;;&
   *hosts) echo '{"config":{"dns":{"hosts":["10.0.1.50 app.dev.example.com","10.0.1.50 old-name.local.example.com","10.0.1.5 other.dev.example.com","10.0.0.9 app-two.dev.example.com"]}},"took":0.1}' ;;
   *cnameRecords) echo '{"config":{"dns":{"cnameRecords":["web.local.example.com,traefik.local.example.com","app.local.example.com,traefik.local.example.com","app.dev2.example.com,elsewhere.example.com","shared.local.example.com,traefik.local.example.com","other.local.example.com,traefik.local.example.com"]}},"took":0.1}' ;;
 esac
@@ -132,7 +133,7 @@ bad=0
 fail() { echo "FAIL: $*"; sed 's/^/    /' "$t/out"; echo "    -- log"; sed 's/^/    /' "$t/s/log"; bad=1; }
 run() { # input args...
   local in=$1; shift
-  printf "$in" | env -i PATH="$t/bin:$PATH" HOME="$t/home" T="$t" HOMELAB_OPENWRT_CTID=10 HOMELAB_TRAEFIK_CTID=12 \
+  printf "$in" | env -i PATH="$t/bin:$PATH" HOME="$t/home" T="$t" HIDE="${HIDE-}" HOMELAB_OPENWRT_CTID=10 HOMELAB_TRAEFIK_CTID=12 \
     HOMELAB_LAN_PREFIX=10.0.0 HOMELAB_VMBR1_PREFIX=10.0.1 HOMELAB_PIHOLE_SERVERS="${PH:-10.0.0.2}" PIHOLE_PASSWORD=x \
     HOMELAB_BASE_DOMAIN=local.example.com HOMELAB_DEV_DOMAIN=dev.example.com HOMELAB_TRAEFIK_HOST=traefik.local.example.com \
     HOMELAB_BACKUP_STORAGE=store bash "$t/scripts/remove-lxc.sh" "$@" >"$t/out" 2>&1
@@ -140,10 +141,10 @@ run() { # input args...
 # nothing deleted: no delete of any kind in the log, the LXC and its files are there
 untouched() { ! grep -qE 'delete|destroy|pihole|rm ' "$t/s/log" && [[ -e $t/s/conf/150.conf && $(ls "$t/s/traefik" | wc -l) == 5 ]]; }
 
-setup; run '150\n\n\n\n\n\n' || fail "normal run"
+setup; run '150\n\n\n\n' || fail "normal run"
 cat >"$t/want" <<'C'
 pct shutdown 150 --timeout 120 --forceStop 1
-vzdump 150 --storage store --mode stop --compress zstd --protected 1 --remove 0 --notes-template {{vmid}} {{guestname}}: last backup before removal
+vzdump 150 --storage store --mode stop --compress zstd --protected 1 --remove 0 --notes-template {{vmid}} {{guestname}} last backup before removal
 pihole dns/hosts/10.0.1.50%20app.dev.example.com
 pihole dns/hosts/10.0.1.50%20old-name.local.example.com
 pihole dns/cnameRecords/web.local.example.com%2Ctraefik.local.example.com
@@ -180,54 +181,50 @@ done
 # backups that already exist are counted
 setup; echo '[{"volid":"a","size":5,"ctime":1700000000,"protected":1},{"volid":"b","size":5,"ctime":1750000000},{"volid":"c","size":5,"ctime":1600000000}]' >"$t/s/backups"
 run '' --dry-run 150 && grep -q 'NOTICE: 3 backup(s).*1 protected.*from 2025-06-15' "$t/out" || fail "existing backups"
-setup; echo '[{"volid":"a","size":5,"ctime":'"$(date +%s)"'}]' >"$t/s/backups"
-run 'n\nn\nn\nn\n\n' 150 && grep -q 'destroy' "$t/s/log" && ! grep -q 'Backup is good' "$t/out" || fail "an unprotected backup counted as the last one"
 
 setup; run '' --dry-run 150 && untouched && [[ ! -s $t/s/log ]] || fail "dry run changed something"
 # an unfinished set of answers changes nothing
-for in in '' '\n' '\n\n\n\n' 'maybe\n\n\n\n\n'; do setup; ! run "$in" 150 && [[ ! -s $t/s/log ]] || fail "started after: $in"; done
-setup; run 'n\nNo\nn\nn\nn\n' 150 && [[ ! -s $t/s/log ]] || fail "all no"
+for in in '' '\n' '\n\n' 'maybe\n\n\n'; do setup; ! run "$in" 150 && [[ ! -s $t/s/log ]] || fail "started after: $in"; done
+setup; run 'n\nNo\n' 150 && [[ ! -s $t/s/log ]] || fail "all no"
 
 # each step can be left out
 did() { grep -qE "$1" "$t/s/log"; }
-setup; run '\nn\nn\nn\nn\n' 150 && did vzdump && ! did 'shutdown|start' && untouched || fail "only the backup"
-setup; run 'n\ny\nn\nn\nn\n' 150 && did pihole && ! did 'vzdump|shutdown|rm |uci|destroy' || fail "only Pi-hole"
-setup; run 'n\nn\nYES\nn\nn\n' 150 && did 'rm ' && ! did 'vzdump|shutdown|pihole|uci|destroy' || fail "only Traefik"
-setup; run 'n\nn\nn\ny\nn\n' 150 && did 'uci commit' && ! did 'vzdump|shutdown|pihole|rm |destroy' || fail "only OpenWrt"
-setup; run '\nn\nn\nn\ny\n' 150 && did vzdump && did destroy && ! did 'pihole|rm |uci' || fail "backup and LXC"
-setup; run 'n\nn\nn\nn\n\n' 150 && did destroy && ! did 'vzdump|pihole' || fail "LXC without a backup"
+setup; run '\nn\n' 150 && did pihole && did 'rm ' && did 'uci commit' && ! did 'vzdump|shutdown|destroy' || fail "only the records"
+setup; run 'n\nYES\ny\n' 150 && did vzdump && did destroy && ! did 'pihole|rm |uci' || fail "only the LXC"
+setup; run '\n\nn\n' 150 && did pihole && did destroy && ! did vzdump || fail "no backup"
 setup; for f in "$t"/s/traefik/*; do echo 'x: 1' >"$f"; done
-run '\n\n\n\n' 150 && did destroy || fail "asked about Traefik with nothing to delete"
+echo >"$t/s/dhcp"; echo >"$t/s/firewall"; sed -i 's/^hostname: .*/hostname: lonely/' "$t/s/conf/150.conf"
+HIDE=1 run '\n\n' 150 && did destroy && ! did 'pihole|rm |uci' || fail "asked about records when there are none"
 
 # problems with the backup: nothing deleted, LXC running again
 for p in fail-vzdump unprotected damaged change-during; do
   setup; touch "$t/s/$p"
-  ! run '\n\n\n\n\n' 150 && untouched && [[ ! -e $t/s/stopped ]] || fail "$p"
+  ! run '\n\n\n' 150 && untouched && [[ ! -e $t/s/stopped ]] || fail "$p"
 done
 setup; touch "$t/s/stopped" "$t/s/fail-vzdump"
-! run '\n\n\n\n\n' 150 && ! grep -q 'pct start' "$t/s/log" || fail "started an LXC that was stopped"
+! run '\n\n\n' 150 && ! grep -q 'pct start' "$t/s/log" || fail "started an LXC that was stopped"
 
 # refused before anything changes
 for p in no-pihole pending no-storage; do
-  setup; touch "$t/s/$p"; ! run '\n\n\n\n\n' 150 && [[ ! -s $t/s/log ]] || fail "$p"
+  setup; touch "$t/s/$p"; ! run '\n\n\n' 150 && [[ ! -s $t/s/log ]] || fail "$p"
 done
 for line in 'protection: 1' 'template: 1' 'lock: backup' 'mp1: local-lvm:vm-150-disk-1,mp=/data,size=1G' 'unused0: local-lvm:vm-150-disk-9'; do
-  setup; sed -i "1i $line" "$t/s/conf/150.conf"; ! run '\n\n\n\n\n' 150 && [[ ! -s $t/s/log ]] || fail "accepted $line"
+  setup; sed -i "1i $line" "$t/s/conf/150.conf"; ! run '\n\n\n' 150 && [[ ! -s $t/s/log ]] || fail "accepted $line"
 done
 setup; sed -i '1i mp1: local-lvm:vm-150-disk-1,mp=/data,backup=1,size=1G' "$t/s/conf/150.conf"; run '' --dry-run 150 || fail "refused a disk that is in the backup"
 for id in 10 12; do setup; cp "$t/s/conf/150.conf" "$t/s/conf/$id.conf"; ! run '\n\n\n\n\n' $id && [[ ! -s $t/s/log ]] || fail "accepted LXC $id"; done
-setup; ! PH=10.0.1.50 run '\n\n\n\n\n' 150 && [[ ! -s $t/s/log ]] || fail "accepted the Pi-hole"
+setup; ! PH=10.0.1.50 run '\n\n\n' 150 && [[ ! -s $t/s/log ]] || fail "accepted the Pi-hole"
 setup; ! run '\n\n\n\n\n' 999 && [[ ! -s $t/s/log ]] || fail "accepted a missing LXC"
 
-# OpenWrt fails halfway: reverted, LXC kept; a second run uses the same backup and finishes
+# OpenWrt fails halfway: reverted, LXC kept; a second run finishes
 setup; touch "$t/s/fail-uci"
-! run '\n\n\n\n\n' 150 && grep -q 'uci revert dhcp' "$t/s/log" && ! grep -qE 'commit|destroy' "$t/s/log" || fail "OpenWrt failure"
+! run '\n\n\n' 150 && grep -q 'uci revert dhcp' "$t/s/log" && ! grep -qE 'commit|destroy' "$t/s/log" || fail "OpenWrt failure"
 rm "$t/s/fail-uci"; : >"$t/s/log"
-run 'n\n\n\n\n\n' 150 && ! grep -q vzdump "$t/s/log" && grep -q 'pct destroy 150' "$t/s/log" || fail "second run"
+run '\n\nn\n' 150 && ! grep -q vzdump "$t/s/log" && grep -q 'pct destroy 150' "$t/s/log" || fail "second run"
 
 # another LXC with the same name: only addresses count
 setup; echo 'hostname: app' >"$t/s/conf/151.conf"
-run '\n\n\n\n\n' 150 || fail "same name"
+run '\n\n\n' 150 || fail "same name"
 [[ -e $t/s/traefik/app.yml && ! -e $t/s/traefik/files.yml ]] || fail "same name: wrong Traefik files"
 ! grep -q 'cnameRecords/app.local' "$t/s/log" || fail "same name: record of the other LXC deleted"
 ((bad == 0)) || exit 1

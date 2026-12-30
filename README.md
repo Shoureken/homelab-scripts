@@ -36,15 +36,13 @@ certain commit or tag instead of `main`.
 ~/scripts/remove-lxc.sh 150
 ```
 
-It finds the entries of the LXC by MAC, address and name, and how many
-backups there already are. For each step it shows exactly what is backed up or deleted and asks yes
-or no (Enter means yes). It starts after the last answer:
+It finds the entries of the LXC by MAC, address and name. Then it asks three questions, each with the
+details above it (Enter means yes), and starts after the last answer:
 
-1. Backup, protected, with a check of the file. If it fails, nothing is deleted.
-2. Pi-hole records
-3. Traefik files
-4. OpenWrt entries
-5. The LXC. The question says so if there is no backup from step 1 or from the last 24 hours.
+1. Delete the records? Pi-hole DNS records, Traefik files, OpenWrt static IPs, DNS entries and port forwards.
+2. Delete the LXC?
+3. Make a last backup before removal? Asked when the LXC is deleted. It is protected and made before
+   anything is deleted; if it fails, nothing is deleted.
 
 Copies of the Traefik files and the LXC's settings go to `~/removed-lxc/`.
 
