@@ -2,12 +2,12 @@
 
 Scripts for a Proxmox host with OpenWrt, Traefik and Pi-hole v6 in LXCs. Create an LXC, for
 example with a script from [community-scripts.org](https://community-scripts.org/), then run
-`add-lxc.sh` to give it an address, an SSH forward, DNS names and an HTTPS route.
+`add-lxc.sh` to give it an address, DNS names and an HTTPS route.
 
 | Script | Does |
 |---|---|
 | `add-lxc.sh` | Asks everything once, then runs the next two |
-| `openwrt-add-host.sh` | Static DHCP lease and SSH forward on OpenWrt, `<name>.<device domain>` record on Pi-hole |
+| `openwrt-add-host.sh` | Static DHCP lease on OpenWrt, `<name>.<device domain>` record on Pi-hole |
 | `traefik-add-route.sh` | Traefik route and `<name>.<service domain>` record on Pi-hole |
 | `remove-lxc.sh` | Makes a last protected backup, deletes the records above and then the LXC |
 | `pve-update-apps.sh` | Updates the running LXCs tagged `autoupdate` with community-scripts |
@@ -79,7 +79,8 @@ Every script checks that all the settings it needs are there before it does anyt
 
 - `vmbr0` is the home LAN, `vmbr1` an internal network behind OpenWrt, `vmbrVPN` an optional second one.
 - Traefik reads `/etc/traefik/conf.d` and has a certificate resolver named `letsencrypt`.
-- The SSH forward of a guest uses port `22` followed by the last part of its address.
+- No port forwards are added. To reach a guest directly, for example with SSH, the home LAN needs a
+  route to the internal networks through OpenWrt, and OpenWrt has to allow that traffic.
 
 ## Changing the scripts
 
@@ -87,6 +88,7 @@ Every script checks that all the settings it needs are there before it does anyt
 git config core.hooksPath .githooks   # once per clone
 sh tests/install_test.sh
 bash tests/settings_test.sh
+bash tests/add_test.sh
 bash tests/remove_test.sh
 ```
 

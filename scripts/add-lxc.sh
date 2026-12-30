@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run on the Proxmox host. Asks once for everything, then runs
-# openwrt-add-host.sh (DHCP lease + SSH forward) followed by
+# openwrt-add-host.sh (DHCP lease + Pi-hole A record) followed by
 # traefik-add-route.sh (Traefik route + Pi-hole CNAME) for one LXC.
 set -euo pipefail
 
@@ -71,7 +71,7 @@ fi
 
 echo
 echo "Plan for LXC $ctid ($hostname):"
-echo "  OpenWrt: static lease(s) + ssh forward, IP suffix $suffix"
+echo "  OpenWrt: static lease(s), IP suffix $suffix"
 echo "  Pi-hole: A record $hostname.$HOMELAB_DEV_DOMAIN"
 echo "  Traefik: https://$subdomain.$BASE_DOMAIN -> $proto://$address${port:+:$port}"
 read -rp "Apply both? [y/N]: " ok

@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# Run on the Proxmox host. For one LXC, adds to the OpenWrt LXC:
-#   - a static DHCP lease per net on vmbr1 / vmbrVPN
-#   - one SSH port forward (prefers the vmbr1 net)
-# and adds <hostname>.<dev domain> to the primary Pi-hole. A guest on the
+# Run on the Proxmox host. For one LXC, adds a static DHCP lease per net on
+# vmbr1 / vmbrVPN to the OpenWrt LXC and adds <hostname>.<dev domain> to the primary Pi-hole. A guest on the
 # home LAN gets its home address there.
 set -euo pipefail
 
@@ -79,7 +77,7 @@ while IFS= read -r line; do
 done < <(grep -E '^net[0-9]+:' <<<"$main" || true)
 
 if ((${#nets[@]} == 0)); then
-  echo "No nets on vmbr1/vmbrVPN found in $conf; no lease or forward needed."
+  echo "No nets on vmbr1/vmbrVPN found in $conf; no lease needed."
   if [[ -n $home_ip ]]; then
     echo "Pi-hole A record: $hostname.$DEV_DOMAIN -> $home_ip"
     if [[ ${AUTO_YES:-} != 1 ]]; then
@@ -95,27 +93,21 @@ fi
 ask suffix "IP suffix" "${ctid: -2}"
 [[ $suffix =~ ^[0-9]{1,3}$ ]] || die "IP suffix must be numeric"
 
-# Build plan: dhcp hosts + SSH target (prefer vmbr1)
-ssh_ip=
+# Build plan: dhcp hosts + address for the DNS record (home LAN, else vmbr1, else vmbrVPN)
+guest_ip=
 hosts=()   # "name ip mac"
 for n in "${nets[@]}"; do
   read -r bridge mac <<<"$n"
   if [[ $bridge == vmbr1 ]]; then
     ip=$NET_VMBR1_PREFIX.$suffix; name=$hostname
-    ssh_ip=$ip
+    guest_ip=$ip
   else
     ip=$NET_VPN_PREFIX.$suffix; name=$hostname-vpn
-    [[ -n $ssh_ip ]] || ssh_ip=$ip
+    [[ -n $guest_ip ]] || guest_ip=$ip
   fi
   hosts+=("$name $ip $mac")
 done
-# vmbr1 wins even if vmbrVPN was listed first
-for h in "${hosts[@]}"; do
-  read -r name ip _ <<<"$h"
-  [[ $ip == $NET_VMBR1_PREFIX.* ]] && ssh_ip=$ip
-done
-ssh_port=22$suffix
-dev_ip=${home_ip:-$ssh_ip}
+dev_ip=${home_ip:-$guest_ip}
 
 echo
 echo "Plan for LXC $ctid ($hostname) on OpenWrt $OPENWRT_CTID:"
@@ -123,7 +115,6 @@ for h in "${hosts[@]}"; do
   read -r name ip mac <<<"$h"
   echo "  static lease: $name  $ip  $mac"
 done
-echo "  ssh forward:  wan:$ssh_port -> $ssh_ip:22 (${hostname}-ssh)"
 echo "  A record:     $hostname.$DEV_DOMAIN -> $dev_ip"
 if [[ ${AUTO_YES:-} != 1 ]]; then
   ask ok "Apply? (y/N)" "N"
@@ -132,9 +123,7 @@ fi
 
 # 3) Apply, skipping entries that already exist
 dhcp_dump=$(owrt uci show dhcp)
-fw_dump=$(owrt uci show firewall)
 changed_dhcp=0
-changed_fw=0
 
 for h in "${hosts[@]}"; do
   read -r name ip mac <<<"$h"
@@ -151,36 +140,16 @@ for h in "${hosts[@]}"; do
   changed_dhcp=1
 done
 
-if grep -qF "name='${hostname}-ssh'" <<<"$fw_dump"; then
-  echo "skip: firewall redirect ${hostname}-ssh already exists"
-else
-  owrt uci add firewall redirect >/dev/null
-  owrt uci set "firewall.@redirect[-1].dest=lan"
-  owrt uci set "firewall.@redirect[-1].target=DNAT"
-  owrt uci set "firewall.@redirect[-1].name=${hostname}-ssh"
-  owrt uci set "firewall.@redirect[-1].family=ipv4"
-  owrt uci add_list "firewall.@redirect[-1].proto=tcp"
-  owrt uci set "firewall.@redirect[-1].src=wan"
-  owrt uci set "firewall.@redirect[-1].src_dport=$ssh_port"
-  owrt uci set "firewall.@redirect[-1].dest_ip=$ssh_ip"
-  owrt uci set "firewall.@redirect[-1].dest_port=22"
-  changed_fw=1
-fi
-
 if ((changed_dhcp)); then
   owrt uci commit dhcp
   owrt /etc/init.d/dnsmasq reload
-fi
-if ((changed_fw)); then
-  owrt uci commit firewall
-  owrt /etc/init.d/firewall reload
 fi
 
 echo "Entries applied."
 add_dev_record "$dev_ip"
 
 # 4) Restart the LXC so it picks up its lease, then verify the assignments.
-#    Only needed when a lease was added; firewall changes don't affect the guest.
+#    Only needed when a lease was added.
 if ((! changed_dhcp)); then
   echo "No new leases; skipping LXC restart."
   exit 0
