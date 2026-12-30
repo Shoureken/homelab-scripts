@@ -5,7 +5,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 mkdir "$t/bin" "$t/conf"
-for c in pct curl dig lxc-info tee vzdump pvesh; do
+for c in pct curl dig lxc-info tee vzdump pvesh pvesm; do
   printf '#!/bin/sh\necho "%s $*" >>"%s/calls"\necho "status: running"\n' "$c" "$t" >"$t/bin/$c"
 done
 chmod +x "$t"/bin/*

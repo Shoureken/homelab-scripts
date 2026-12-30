@@ -43,6 +43,10 @@ cat $T/s/backups
 C
 cat >"$t/bin/pvesm" <<'C'
 #!/bin/sh
+if [ "$1" = status ]; then
+  [ ! -e $T/s/no-storage ] || { echo "Name Type Status Total Used Available"; echo "store dir inactive 0 0 0"; exit; }
+  printf 'Name Type Status Total Used Available\nstore dir active 9 9 104857600\n'; exit
+fi
 echo "$T/s/file.tar.zst"
 C
 cat >"$t/bin/zstd" <<'C'
@@ -136,7 +140,7 @@ run() { # input args...
 # nothing deleted: no delete of any kind in the log, the LXC and its files are there
 untouched() { ! grep -qE 'delete|destroy|pihole|rm ' "$t/s/log" && [[ -e $t/s/conf/150.conf && $(ls "$t/s/traefik" | wc -l) == 5 ]]; }
 
-setup; run '150\napp\n' || fail "normal run"
+setup; run '150\n\n\n\n\n\n' || fail "normal run"
 cat >"$t/want" <<'C'
 pct shutdown 150 --timeout 120 --forceStop 1
 vzdump 150 --storage store --mode stop --compress zstd --protected 1 --remove 0 --notes-template {{vmid}} {{guestname}}: last backup before removal
@@ -160,43 +164,57 @@ diff "$t/want" "$t/s/log" || fail "wrong actions or order"
 [[ $(ls "$t/s/traefik" | xargs) == "my-app.yml other.yml shared.yml" ]] || fail "wrong Traefik files deleted"
 grep -q 'shared.yml also points' "$t/out" || fail "shared route not reported"
 grep -q 'rule allow mentions' "$t/out" || fail "firewall rule not reported"
+grep -q '100 GiB free' "$t/out" || fail "free space not shown"
+grep -q '^    rootfs: local-lvm' "$t/out" || fail "disk in the backup not shown"
 grep -q '^    /tank/media' "$t/out" || fail "host folder not reported"
 grep -q '1 snapshot' "$t/out" || fail "snapshots not reported"
 d=$(echo "$t"/home/removed-lxc/150-app-*); [[ -s $d/files.yml && -s $d/150.conf && -s $d/records.txt ]] || fail "no copies kept"
 
 setup; run '' --dry-run 150 && untouched && [[ ! -s $t/s/log ]] || fail "dry run changed something"
-setup; ! run 'wrong\n' 150 && [[ ! -s $t/s/log ]] || fail "wrong name accepted"
-setup; ! run '' 150 && [[ ! -s $t/s/log ]] || fail "no answer accepted"
+# an unfinished set of answers changes nothing
+for in in '' '\n' '\n\n\n\n' 'maybe\n\n\n\n\n'; do setup; ! run "$in" 150 && [[ ! -s $t/s/log ]] || fail "started after: $in"; done
+setup; run 'n\nNo\nn\nn\nn\n' 150 && [[ ! -s $t/s/log ]] || fail "all no"
+
+# each step can be left out
+did() { grep -qE "$1" "$t/s/log"; }
+setup; run '\nn\nn\nn\nn\n' 150 && did vzdump && ! did 'shutdown|start' && untouched || fail "only the backup"
+setup; run 'n\ny\nn\nn\nn\n' 150 && did pihole && ! did 'vzdump|shutdown|rm |uci|destroy' || fail "only Pi-hole"
+setup; run 'n\nn\nYES\nn\n\n' 150 && did 'rm ' && ! did 'vzdump|shutdown|pihole|uci|destroy' || fail "only Traefik; Enter deleted the LXC without a backup"
+setup; run 'n\nn\nn\ny\nn\n' 150 && did 'uci commit' && ! did 'vzdump|shutdown|pihole|rm |destroy' || fail "only OpenWrt"
+setup; run '\nn\nn\nn\ny\n' 150 && did vzdump && did destroy && ! did 'pihole|rm |uci' || fail "backup and LXC"
+setup; run 'n\nn\nn\nn\ny\n' 150 && did destroy && ! did 'vzdump|pihole' || fail "LXC without a backup"
+setup; for f in "$t"/s/traefik/*; do echo 'x: 1' >"$f"; done
+run '\n\n\n\n' 150 && did destroy || fail "asked about Traefik with nothing to delete"
 
 # problems with the backup: nothing deleted, LXC running again
 for p in fail-vzdump unprotected damaged change-during; do
   setup; touch "$t/s/$p"
-  ! run 'app\n' 150 && untouched && [[ ! -e $t/s/stopped ]] || fail "$p"
+  ! run '\n\n\n\n\n' 150 && untouched && [[ ! -e $t/s/stopped ]] || fail "$p"
 done
 setup; touch "$t/s/stopped" "$t/s/fail-vzdump"
-! run 'app\n' 150 && ! grep -q 'pct start' "$t/s/log" || fail "started an LXC that was stopped"
+! run '\n\n\n\n\n' 150 && ! grep -q 'pct start' "$t/s/log" || fail "started an LXC that was stopped"
 
 # refused before anything changes
-for p in no-pihole pending; do
-  setup; touch "$t/s/$p"; ! run 'app\n' 150 && [[ ! -s $t/s/log ]] || fail "$p"
+for p in no-pihole pending no-storage; do
+  setup; touch "$t/s/$p"; ! run '\n\n\n\n\n' 150 && [[ ! -s $t/s/log ]] || fail "$p"
 done
 for line in 'protection: 1' 'template: 1' 'lock: backup' 'mp1: local-lvm:vm-150-disk-1,mp=/data,size=1G' 'unused0: local-lvm:vm-150-disk-9'; do
-  setup; sed -i "1i $line" "$t/s/conf/150.conf"; ! run 'app\n' 150 && [[ ! -s $t/s/log ]] || fail "accepted $line"
+  setup; sed -i "1i $line" "$t/s/conf/150.conf"; ! run '\n\n\n\n\n' 150 && [[ ! -s $t/s/log ]] || fail "accepted $line"
 done
 setup; sed -i '1i mp1: local-lvm:vm-150-disk-1,mp=/data,backup=1,size=1G' "$t/s/conf/150.conf"; run '' --dry-run 150 || fail "refused a disk that is in the backup"
-for id in 10 12; do setup; cp "$t/s/conf/150.conf" "$t/s/conf/$id.conf"; ! run 'app\n' $id && [[ ! -s $t/s/log ]] || fail "accepted LXC $id"; done
-setup; ! PH=10.0.1.50 run 'app\n' 150 && [[ ! -s $t/s/log ]] || fail "accepted the Pi-hole"
-setup; ! run 'app\n' 999 && [[ ! -s $t/s/log ]] || fail "accepted a missing LXC"
+for id in 10 12; do setup; cp "$t/s/conf/150.conf" "$t/s/conf/$id.conf"; ! run '\n\n\n\n\n' $id && [[ ! -s $t/s/log ]] || fail "accepted LXC $id"; done
+setup; ! PH=10.0.1.50 run '\n\n\n\n\n' 150 && [[ ! -s $t/s/log ]] || fail "accepted the Pi-hole"
+setup; ! run '\n\n\n\n\n' 999 && [[ ! -s $t/s/log ]] || fail "accepted a missing LXC"
 
 # OpenWrt fails halfway: reverted, LXC kept; a second run uses the same backup and finishes
 setup; touch "$t/s/fail-uci"
-! run 'app\n' 150 && grep -q 'uci revert dhcp' "$t/s/log" && ! grep -qE 'commit|destroy' "$t/s/log" || fail "OpenWrt failure"
+! run '\n\n\n\n\n' 150 && grep -q 'uci revert dhcp' "$t/s/log" && ! grep -qE 'commit|destroy' "$t/s/log" || fail "OpenWrt failure"
 rm "$t/s/fail-uci"; : >"$t/s/log"
-run 'n\napp\n' 150 && ! grep -q vzdump "$t/s/log" && grep -q 'pct destroy 150' "$t/s/log" || fail "second run"
+run 'n\n\n\n\n\n' 150 && ! grep -q vzdump "$t/s/log" && grep -q 'pct destroy 150' "$t/s/log" || fail "second run"
 
 # another LXC with the same name: only addresses count
 setup; echo 'hostname: app' >"$t/s/conf/151.conf"
-run 'app\n' 150 || fail "same name"
+run '\n\n\n\n\n' 150 || fail "same name"
 [[ -e $t/s/traefik/app.yml && ! -e $t/s/traefik/files.yml ]] || fail "same name: wrong Traefik files"
 ! grep -q 'cnameRecords/app.local' "$t/s/log" || fail "same name: record of the other LXC deleted"
 ((bad == 0)) || exit 1

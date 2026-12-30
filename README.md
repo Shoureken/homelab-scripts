@@ -36,10 +36,16 @@ certain commit or tag instead of `main`.
 ~/scripts/remove-lxc.sh 150
 ```
 
-It finds the entries of the LXC by MAC, address and name, shows them, and goes on only after you
-type the LXC's name. Then it stops the LXC, makes a protected backup, checks it, and deletes the
-Pi-hole records, Traefik files, OpenWrt entries and the LXC, in that order. If the backup fails,
-nothing is deleted. Copies of the Traefik files and the LXC's settings go to `~/removed-lxc/`.
+It finds the entries of the LXC by MAC, address and name, and shows what is backed up and deleted.
+Then it asks yes or no for each step (Enter means yes) and starts after the last answer:
+
+1. Backup, protected, with a check of the file. If it fails, nothing is deleted.
+2. Pi-hole records
+3. Traefik files
+4. OpenWrt entries
+5. The LXC. Without a backup from step 1 or from the last 24 hours, Enter means no here.
+
+Copies of the Traefik files and the LXC's settings go to `~/removed-lxc/`.
 
 - Folders of the host mounted in the LXC are neither backed up nor deleted. They are listed.
 - A Traefik file that also points to something else is left alone and listed.

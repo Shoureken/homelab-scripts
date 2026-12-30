@@ -3,7 +3,8 @@
 #   1. a last backup, protected, on HOMELAB_BACKUP_STORAGE
 #   2. its Pi-hole records, Traefik routes, and OpenWrt leases, forwards and DNS entries
 #   3. the LXC itself
-# Nothing changes before you type the LXC's name, and nothing is deleted without a good backup.
+# It first checks and shows everything, then asks yes or no for each step, and only then starts.
+# If the backup fails, nothing is deleted.
 #   remove-lxc.sh [--dry-run] [LXC ID]     --dry-run only shows the plan
 set -euo pipefail
 
@@ -23,6 +24,18 @@ traefik() { pct exec "$HOMELAB_TRAEFIK_CTID" -- "$@"; }
 # Only question() reads what you type; pct exec and others would otherwise take it
 exec 3<&0 </dev/null
 question() { read -u 3 -rp "$1" "$2" || die "no answer, nothing changed"; }
+# yes "question" [N]: yes or no, Enter means yes (or no with N)
+yes() {
+  local a
+  while :; do
+    question "$1 $([[ ${2:-Y} == Y ]] && echo '[Y/n]' || echo '[y/N]'): " a
+    case ${a:-${2:-Y}} in
+      [Yy] | [Yy][Ee][Ss]) return 0 ;;
+      [Nn] | [Nn][Oo]) return 1 ;;
+    esac
+    echo "  please answer y or n"
+  done
+}
 
 dry= ctid=
 for a in "$@"; do
@@ -34,7 +47,7 @@ for a in "$@"; do
 done
 
 [[ $EUID -eq 0 ]] || die "run as root on the Proxmox host"
-for c in pct vzdump pvesh curl perl; do command -v "$c" >/dev/null || die "$c not found; this must run on a Proxmox host"; done
+for c in pct vzdump pvesh pvesm curl perl; do command -v "$c" >/dev/null || die "$c not found; this must run on a Proxmox host"; done
 for c in "$HOMELAB_OPENWRT_CTID" "$HOMELAB_TRAEFIK_CTID"; do
   pct status "$c" | grep -q running || die "LXC $c (OpenWrt or Traefik) is not running"
 done
@@ -204,55 +217,83 @@ protected_backup() {
       print +(sort { $b->{ctime} <=> $a->{ctime} } @b)[0]->{volid} if @b'
 }
 
-backup=$(protected_backup $(($(date +%s) - 86400))) || die "cannot list the backups on $STORAGE"
+# Is there room and a place for the backup?
+free=$(pvesm status --storage "$STORAGE" --content backup | awk 'NR == 2 && $3 == "active" {printf "%.0f", $6 / 1048576}') || free=
+[[ -n $free ]] || die "storage $STORAGE is not active or does not accept backups"
+recent=$(protected_backup $(($(date +%s) - 86400))) || die "cannot list the backups on $STORAGE"
 
 echo
-echo "Plan for LXC $ctid ($hostname), $([[ -n $running ]] && echo running || echo stopped)"
-echo "  Addresses: ${ips[*]:-unknown}"
-echo "  Backup: protected, on $STORAGE"
-echo "  Pi-hole records to delete:";  show "${dns_del[@]//|/  }"
-echo "  Traefik files to delete:";    show "${route_del[@]}"
-echo "  OpenWrt entries to delete:";  show "${owrt_del[@]#*|}"
-echo "  LXC to delete, with its disks:"
+echo "LXC $ctid ($hostname), $([[ -n $running ]] && echo running || echo stopped), addresses: ${ips[*]:-unknown}"
+echo
+echo "1. Last backup, protected, on $STORAGE ($free GiB free)"
+echo "  In the backup:"
 grep -E '^(rootfs|mp[0-9]+: [^/])' <<<"$main" | sed 's/^/    /'
+if [[ -n $binds ]]; then
+  echo "  NOT in the backup, and not deleted either (folders on this host):"
+  sed 's/^/    /' <<<"$binds"
+fi
+[[ -z $recent ]] || echo "  There is already a protected backup from the last 24 hours: $recent"
+echo "2. Pi-hole records to delete"
+show "${dns_del[@]//|/  }"
+echo "3. Traefik files to delete"
+show "${route_del[@]}"
+echo "4. OpenWrt entries to delete"
+show "${owrt_del[@]#*|}"
+echo "5. LXC to delete, with the disks listed under 1"
 ((snapshots == 0)) || echo "    and its $snapshots snapshot(s), which are not in the backup"
-if [[ -n $binds ]]; then echo "  Kept, and NOT in the backup (folders on this host):"; sed 's/^/    /' <<<"$binds"; fi
-if ((${#owrt_note[@]} + ${#route_note[@]})); then echo "  Not touched, check by hand:"; show "${owrt_note[@]}" "${route_note[@]}"; fi
-[[ ${#ips[@]} -gt 0 ]] || echo "  NOTE: no address found, so entries that use only an address are not listed."
+if ((${#owrt_note[@]} + ${#route_note[@]})); then
+  echo "Not touched, check by hand"
+  show "${owrt_note[@]}" "${route_note[@]}"
+fi
+[[ ${#ips[@]} -gt 0 ]] || echo "NOTE: no address found, so entries that use only an address are not listed."
 echo
 [[ -z $dry ]] || { echo "Dry run: nothing changed."; exit 0; }
 
-# 5) Questions
-if [[ -n $backup ]]; then
-  echo "There is already a protected backup from the last 24 hours: $backup"
-  question "Make a new one? [Y/n]: " ok
-  [[ ${ok:-Y} =~ ^[Nn]$ ]] || backup=
+# 5) All the questions; nothing changes before the last answer
+do_backup= do_dns= do_route= do_owrt= do_lxc=
+if yes "1. Make the backup?"; then do_backup=1; fi
+if ((${#dns_del[@]})) && yes "2. Delete the Pi-hole records (${#dns_del[@]})?"; then do_dns=1; fi
+if ((${#route_del[@]})) && yes "3. Delete the Traefik files (${#route_del[@]})?"; then do_route=1; fi
+if ((${#owrt_del[@]})) && yes "4. Delete the OpenWrt entries (${#owrt_del[@]})?"; then do_owrt=1; fi
+if [[ -n $do_backup$recent ]]; then
+  if yes "5. Delete the LXC?"; then do_lxc=1; fi
+elif yes "5. Delete the LXC WITHOUT a last backup?" N; then
+  do_lxc=1
 fi
-question "This cannot be undone without the backup. Type the name of the LXC ($hostname) to go on: " ok
-[[ $ok == "$hostname" ]] || die "aborted, nothing changed"
+[[ -n $do_backup$do_dns$do_route$do_owrt$do_lxc ]] || { echo "Nothing to do."; exit 0; }
 
-# 6) Backup, with the LXC stopped so nothing is written after it
-restart() { [[ -z $running ]] || pct start "$ctid" || echo "WARNING: LXC $ctid is stopped" >&2; }
+# 6) Backup. If the LXC goes too, it is stopped first so nothing is written after the backup.
+restart() { [[ -z $do_lxc || -z $running ]] || pct start "$ctid" || echo "WARNING: LXC $ctid is stopped" >&2; }
 echo
-echo "=== Backup ==="
-[[ -z $running ]] || pct shutdown "$ctid" --timeout 120 --forceStop 1 || { restart; die "could not stop LXC $ctid; nothing deleted"; }
-if [[ -z $backup ]]; then
+if [[ -n $do_lxc && -n $running ]]; then
+  echo "=== Stopping LXC $ctid ==="
+  pct shutdown "$ctid" --timeout 120 --forceStop 1 || { restart; die "could not stop LXC $ctid; nothing deleted"; }
+fi
+backup=
+if [[ -n $do_backup ]]; then
+  echo "=== Backup ==="
   start=$(date +%s)
   vzdump "$ctid" --storage "$STORAGE" --mode stop --compress zstd --protected 1 --remove 0 \
     --notes-template '{{vmid}} {{guestname}}: last backup before removal' ||
     { restart; die "backup failed; nothing deleted"; }
   backup=$(protected_backup "$start") || backup=
   [[ -n $backup ]] || { restart; die "no protected backup found on $STORAGE; nothing deleted"; }
+elif [[ -n $do_lxc ]]; then
+  backup=$recent
 fi
-file=$(pvesm path "$backup" 2>/dev/null || true)
-if [[ $file == *.zst && -f $file ]]; then
-  echo "Checking $file..."
-  zstd -tq "$file" || { restart; die "the backup is damaged; nothing deleted"; }
+if [[ -n $backup ]]; then
+  file=$(pvesm path "$backup" 2>/dev/null || true)
+  if [[ $file == *.zst && -f $file ]]; then
+    echo "Checking $file..."
+    zstd -tq "$file" || { restart; die "the backup is damaged; nothing deleted"; }
+  fi
+  echo "Backup is good: $backup"
 fi
-echo "Backup is good: $backup"
+if [[ -z $do_dns$do_route$do_owrt$do_lxc ]]; then echo "Done."; exit 0; fi
 
 # 7) Records. The plan was made before the backup; stop if something changed since.
-stopped_msg="LXC $ctid still exists and is stopped. Fix the problem and run this again."
+stopped_msg="Fix the problem and run this again."
+[[ -z $do_lxc ]] || stopped_msg="LXC $ctid still exists and is stopped. $stopped_msg"
 find_openwrt; find_traefik; find_pihole
 [[ $(plan) == "$planned" ]] || { restart; die "the records changed during the backup; nothing deleted, run this again"; }
 
@@ -260,7 +301,11 @@ find_openwrt; find_traefik; find_pihole
 saved=$HOME/removed-lxc/$ctid-$hostname-$(date +%Y%m%d-%H%M%S)
 (umask 077; mkdir -p "$saved")
 cp "$conf" "$saved/"
-printf 'backup: %s\n%s\n' "$backup" "$planned" >"$saved/records.txt"
+printf 'backup: %s\n%s\n' "${backup:-none}" "$planned" >"$saved/records.txt"
+# Only what was answered with yes
+[[ -n $do_dns ]] || dns_del=()
+[[ -n $do_route ]] || route_del=()
+[[ -n $do_owrt ]] || owrt_del=()
 for f in "${route_del[@]}"; do
   pct pull "$HOMELAB_TRAEFIK_CTID" "$CONF_DIR/$f" "$saved/$f" && [[ -s $saved/$f ]] ||
     { restart; die "could not copy $f from Traefik; nothing deleted"; }
@@ -269,17 +314,17 @@ echo "Copies of the settings are in $saved"
 
 # Pi-hole first and leases last: a second run still finds everything it needs
 echo
-echo "=== Pi-hole ==="
+[[ -z $do_dns ]] || echo "=== Pi-hole ==="
 for r in "${dns_del[@]}"; do
   IFS='|' read -r s key entry <<<"$r"
   pihole_remove "$s" "$key" "$entry" || die "Pi-hole step failed. $stopped_msg"
 done
-echo "=== Traefik ==="
+[[ -z $do_route ]] || echo "=== Traefik ==="
 for f in "${route_del[@]}"; do
   traefik rm "$CONF_DIR/$f" || die "Traefik step failed. $stopped_msg"
   echo "deleted: $f"
 done
-echo "=== OpenWrt ==="
+[[ -z $do_owrt ]] || echo "=== OpenWrt ==="
 # from the last to the first: deleting one changes the numbers of those after it
 for ((i = ${#owrt_del[@]} - 1; i >= 0; i--)); do
   owrt uci delete "${owrt_del[i]%%|*}" ||
@@ -292,10 +337,11 @@ if ((${#owrt_del[@]})); then
   show "${owrt_del[@]#*|}" | sed 's/^ */deleted: /'
 fi
 
+if [[ -z $do_lxc ]]; then echo; echo "Done. LXC $ctid ($hostname) was kept."; exit 0; fi
 echo "=== LXC ==="
 # purge: also from backup jobs, replication and HA
 pct destroy "$ctid" --purge 1 || die "the records are gone but LXC $ctid was not deleted; run: pct destroy $ctid --purge 1"
 [[ ! -e $conf ]] || die "$conf still exists"
 echo
 echo "Removed LXC $ctid ($hostname)."
-echo "To bring it back: pct restore $ctid $backup --storage <storage>, then add-lxc.sh"
+[[ -z $backup ]] || echo "To bring it back: pct restore $ctid $backup --storage <storage>, then add-lxc.sh"
