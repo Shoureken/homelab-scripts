@@ -155,7 +155,8 @@ is_mine() {
 find_traefik() {
   local lines f line h file_mine file_other files hosts
   route_del=() route_info=() route_note=() route_hosts=() kept_hosts=()
-  lines=$(traefik sh -c "cd $CONF_DIR && for f in *.yml *.yaml; do [ -f \"\$f\" ] && sed \"s/^/\$f|/\" \"\$f\"; done | grep -E 'Host|url:|address:'; true") ||
+  # echo: without a newline at its end, a file would run into the next one
+  lines=$(traefik sh -c "cd $CONF_DIR && for f in *.yml *.yaml; do [ -f \"\$f\" ] && { sed \"s/^/\$f|/\" \"\$f\"; echo; }; done | tr -d '\\r' | grep -E 'Host|url:|address:'; true") ||
     die "cannot read the Traefik files"
   lines=$(grep -vE '^[^|]*\|[[:space:]]*#' <<<"$lines" || true)
   mapfile -t files < <(cut -d'|' -f1 <<<"$lines" | sort -u)

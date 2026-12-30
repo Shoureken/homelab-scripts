@@ -229,6 +229,12 @@ run '\n\n\nn\n' 150 && ! grep -q vzdump "$t/s/log" && grep -q 'pct destroy 150' 
 setup; echo >"$t/s/firewall"
 run '\n\n\n\n\n' 150 && did 'uci commit dhcp' && did 'dnsmasq reload' && did destroy && ! did 'firewall' || fail "touched the firewall without a forward"
 
+# a Traefik file without a port and without a newline at its end, or with Windows line ends
+setup; printf 'x: Host(`last.local.example.com`)\n  - url: http://10.0.1.50' >"$t/s/traefik/b-last.yml"
+printf 'x: Host(`dos.local.example.com`)\r\n  - url: http://10.0.1.50\r\n' >"$t/s/traefik/b-dos.yml"
+run '\n\n\n\n\n' 150 || fail "line ends"
+[[ ! -e $t/s/traefik/b-last.yml && ! -e $t/s/traefik/b-dos.yml ]] || fail "missed a Traefik file because of its line ends"
+
 # another LXC with the same name: only addresses count
 setup; echo 'hostname: app' >"$t/s/conf/151.conf"
 run '\n\n\n\n\n' 150 || fail "same name"
