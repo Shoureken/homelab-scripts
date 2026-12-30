@@ -24,12 +24,12 @@ traefik() { pct exec "$HOMELAB_TRAEFIK_CTID" -- "$@"; }
 # Only question() reads what you type; pct exec and others would otherwise take it
 exec 3<&0 </dev/null
 question() { read -u 3 -rp "$1" "$2" || die "no answer, nothing changed"; }
-# yes "question" [N]: yes or no, Enter means yes (or no with N)
+# yes "question": yes or no, Enter means yes
 yes() {
   local a
   while :; do
-    question "$1 $([[ ${2:-Y} == Y ]] && echo '[Y/n]' || echo '[y/N]'): " a
-    case ${a:-${2:-Y}} in
+    question "$1 [Y/n]: " a
+    case ${a:-Y} in
       [Yy] | [Yy][Ee][Ss]) return 0 ;;
       [Nn] | [Nn][Oo]) return 1 ;;
     esac
@@ -291,7 +291,7 @@ if ((${#owrt_del[@]})) && yes "  Delete these entries (${#owrt_del[@]})?"; then 
 echo; about_lxc
 if [[ -n $do_backup$recent ]]; then
   if yes "  Delete LXC $ctid ($hostname)?"; then do_lxc=1; fi
-elif yes "  Delete LXC $ctid ($hostname) WITHOUT a last backup (newest: ${newest:-none})?" N; then
+elif yes "  Delete LXC $ctid ($hostname) WITHOUT a last backup (newest: ${newest:-none})?"; then
   do_lxc=1
 fi
 [[ -n $do_backup$do_dns$do_route$do_owrt$do_lxc ]] || { echo "Nothing to do."; exit 0; }

@@ -44,7 +44,7 @@ or no (Enter means yes). It starts after the last answer:
 2. Pi-hole records
 3. Traefik files
 4. OpenWrt entries
-5. The LXC. Without a backup from step 1 or from the last 24 hours, Enter means no here.
+5. The LXC. The question says so if there is no backup from step 1 or from the last 24 hours.
 
 Copies of the Traefik files and the LXC's settings go to `~/removed-lxc/`.
 

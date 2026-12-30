@@ -181,7 +181,7 @@ done
 setup; echo '[{"volid":"a","size":5,"ctime":1700000000,"protected":1},{"volid":"b","size":5,"ctime":1750000000},{"volid":"c","size":5,"ctime":1600000000}]' >"$t/s/backups"
 run '' --dry-run 150 && grep -q 'NOTICE: 3 backup(s).*1 protected.*from 2025-06-15' "$t/out" || fail "existing backups"
 setup; echo '[{"volid":"a","size":5,"ctime":'"$(date +%s)"'}]' >"$t/s/backups"
-run 'n\nn\nn\nn\n\n' 150 && [[ ! -s $t/s/log ]] || fail "an unprotected backup counted as the last one"
+run 'n\nn\nn\nn\n\n' 150 && grep -q 'destroy' "$t/s/log" && ! grep -q 'Backup is good' "$t/out" || fail "an unprotected backup counted as the last one"
 
 setup; run '' --dry-run 150 && untouched && [[ ! -s $t/s/log ]] || fail "dry run changed something"
 # an unfinished set of answers changes nothing
@@ -192,10 +192,10 @@ setup; run 'n\nNo\nn\nn\nn\n' 150 && [[ ! -s $t/s/log ]] || fail "all no"
 did() { grep -qE "$1" "$t/s/log"; }
 setup; run '\nn\nn\nn\nn\n' 150 && did vzdump && ! did 'shutdown|start' && untouched || fail "only the backup"
 setup; run 'n\ny\nn\nn\nn\n' 150 && did pihole && ! did 'vzdump|shutdown|rm |uci|destroy' || fail "only Pi-hole"
-setup; run 'n\nn\nYES\nn\n\n' 150 && did 'rm ' && ! did 'vzdump|shutdown|pihole|uci|destroy' || fail "only Traefik; Enter deleted the LXC without a backup"
+setup; run 'n\nn\nYES\nn\nn\n' 150 && did 'rm ' && ! did 'vzdump|shutdown|pihole|uci|destroy' || fail "only Traefik"
 setup; run 'n\nn\nn\ny\nn\n' 150 && did 'uci commit' && ! did 'vzdump|shutdown|pihole|rm |destroy' || fail "only OpenWrt"
 setup; run '\nn\nn\nn\ny\n' 150 && did vzdump && did destroy && ! did 'pihole|rm |uci' || fail "backup and LXC"
-setup; run 'n\nn\nn\nn\ny\n' 150 && did destroy && ! did 'vzdump|pihole' || fail "LXC without a backup"
+setup; run 'n\nn\nn\nn\n\n' 150 && did destroy && ! did 'vzdump|pihole' || fail "LXC without a backup"
 setup; for f in "$t"/s/traefik/*; do echo 'x: 1' >"$f"; done
 run '\n\n\n\n' 150 && did destroy || fail "asked about Traefik with nothing to delete"
 
