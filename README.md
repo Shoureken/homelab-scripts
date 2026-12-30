@@ -22,6 +22,7 @@ sh -c "$(curl -fsSL https://raw.githubusercontent.com/Shoureken/homelab-scripts/
 ```
 
 It asks for each setting, shows the current value in brackets, and keeps it if you press Enter.
+When all of them are set already, it first asks whether you want to change them (Enter means no).
 On a Proxmox host it lists the containers, networks and backup storages it finds, so you can
 pick a number. A value that cannot be right, such as a storage the host does not have, is
 asked again.

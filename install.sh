@@ -84,11 +84,49 @@ problem() {
   esac
 }
 
-# ask NAME type "question": sets and exports NAME; an empty answer keeps the value in brackets
-ask() {
-  # the saved value is the one the scripts use; this shell may still have an older one
+# load NAME: sets it to the value in use. The saved value is the one the scripts use; this shell
+# may still have an older one.
+load() {
   current=$(saved "$1")
   [ -n "$current" ] || eval "current=\${$1-}"
+  eval "$1=\$current"
+  export "$1"
+}
+
+# all_set: does every setting have a value that can be right? Also loads them all.
+all_set() {
+  result=0
+  while IFS='|' read -r name type question <&3; do
+    load "$name"
+    choices=$(options "$type" || true)
+    if [ -n "$current" ]; then
+      [ -z "$(problem "$type" "$current")" ] || result=1
+    elif [ "$name" != HOMELAB_VPN_PREFIX ] || [ -n "$choices" ]; then
+      # only the VPN network may be empty, on a host that has none
+      result=1
+    fi
+  done 3<<EOF
+$SETTINGS
+EOF
+  return $result
+}
+
+# wants_change: yes or no, Enter means no
+wants_change() {
+  while :; do
+    printf 'All settings already have a value. Do you want to change them? [y/N]: '
+    IFS= read -r answer || { echo; return 1; }
+    case $answer in
+      [Yy] | [Yy][Ee][Ss]) return 0 ;;
+      '' | [Nn] | [Nn][Oo]) return 1 ;;
+    esac
+    echo "  please answer y or n"
+  done
+}
+
+# ask NAME type "question": sets and exports NAME; an empty answer keeps the value in brackets
+ask() {
+  load "$1"
   choices=$(options "$2" || true)
   default=$current
   echo
@@ -179,12 +217,14 @@ main() {
   [ -d "$1" ] || die "no scripts folder in the download"
   src=$1
 
-  echo "Press Enter to keep the value in [brackets]."
-  while IFS='|' read -r name type question <&3; do
-    ask "$name" "$type" "$question"
-  done 3<<EOF
+  if ! all_set || wants_change; then
+    echo "Press Enter to keep the value in [brackets]."
+    while IFS='|' read -r name type question <&3; do
+      ask "$name" "$type" "$question"
+    done 3<<EOF
 $SETTINGS
 EOF
+  fi
 
   mkdir -p "$(dirname "$ENV_FILE")"
   [ -f "$ENV_FILE" ] || : >"$ENV_FILE"

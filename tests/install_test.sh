@@ -42,7 +42,15 @@ got=$(env -i HOME="$t/home" PATH="$PATH" bash -ic 'printf %s "$HOMELAB_OPENWRT_C
 [ "$got" = 10 ] || fail "a new shell does not have the value"
 
 before=$(cat "$env_file")
-run '' || fail "keep values (from file)"
+# everything is set: one question, and Enter, no answer or no keeps all of it
+for in in '\n' '' 'n\n' 'what\nNO\n'; do
+  run "$in" || fail "keep values without questions"
+  [ "$(sort "$env_file")" = "$(printf '%s\n' "$before" | sort)" ] || fail "values changed after: $in"
+  grep -q 'Do you want to change them? \[y/N\]' "$t/out" || fail "first question missing"
+  ! grep -q 'Press Enter to keep' "$t/out" || fail "asked for the settings after: $in"
+done
+run 'y\n' || fail "keep values (from file)"
+grep -q 'Press Enter to keep' "$t/out" || fail "yes did not ask for the settings"
 [ "$(sort "$env_file")" = "$(printf '%s\n' "$before" | sort)" ] || fail "values not kept"
 grep -q 'unchanged: add-lxc.sh' "$t/out" || fail "should be unchanged"
 [ "$(grep -c '# homelab-scripts' "$t/home/.bashrc")" = 1 ] || fail "loaded twice"
@@ -55,7 +63,7 @@ run '' HOMELAB_DEV_DOMAIN=old.example.com HOMELAB_VPN_PREFIX=10.0.9 || fail "env
 [ "$(value HOMELAB_VPN_PREFIX)" = 10.0.9 ] || fail "env value not saved"
 
 echo old >"$t/home/scripts/add-lxc.sh"; echo mine >"$t/home/scripts/own.sh"
-run '\n\n\nnew.example.com\n' || fail "update"
+run 'y\n\n\n\nnew.example.com\n' || fail "update"
 [ "$(value HOMELAB_BASE_DOMAIN)" = new.example.com ] || fail "value not replaced"
 [ "$(value HOMELAB_DEV_DOMAIN)" = dev.example.com ] || fail "other value changed"
 grep -q 'updated: add-lxc.sh' "$t/out" || fail "not updated"
@@ -97,6 +105,10 @@ for want in HOMELAB_OPENWRT_CTID=200 HOMELAB_TRAEFIK_CTID=203 HOMELAB_LAN_PREFIX
 done
 ! grep -qF '(web)' "$t/out" || fail "unrelated LXC offered"
 
+# complete on this host, with no VPN network: only the first question
+run '\n' || fail "third run on Proxmox"
+! grep -q 'OpenWrt LXC ID' "$t/out" || fail "asked again on Proxmox with everything set"
+
 # another ID by hand; wrong saved values are not offered again
 sed -i "s/HOMELAB_LAN_PREFIX=.*/HOMELAB_LAN_PREFIX='10.9.9'/; s/HOMELAB_BACKUP_STORAGE=.*/HOMELAB_BACKUP_STORAGE='gone'/" "$env_file"
 run '\n999\n202\n\n\n\n\n\n\n\n\n\nfirst\n' || fail "second run on Proxmox"
@@ -104,5 +116,11 @@ run '\n999\n202\n\n\n\n\n\n\n\n\n\nfirst\n' || fail "second run on Proxmox"
 [ "$(value HOMELAB_LAN_PREFIX)" = 10.0.0 ] || fail "wrong network kept"
 [ "$(value HOMELAB_BACKUP_STORAGE)" = first ] || fail "storage by name"
 grep -qF "The current value 'gone' cannot be used" "$t/out" || fail "wrong current value not reported"
+! grep -q 'Do you want to change them' "$t/out" || fail "wrong values counted as set"
 grep -qF "'999' cannot be used" "$t/out" || fail "unknown LXC accepted"
+
+# a missing setting is asked for right away
+sed -i '/PIHOLE_PASSWORD/d' "$env_file"
+run '' || fail "run with a missing setting"
+! grep -q 'Do you want to change them' "$t/out" && grep -q 'Pi-hole web password \[not set\]' "$t/out" || fail "missing setting not asked for"
 echo "all passed (${SH:-sh})"
