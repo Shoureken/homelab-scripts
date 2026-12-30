@@ -36,8 +36,9 @@ certain commit or tag instead of `main`.
 ~/scripts/remove-lxc.sh 150
 ```
 
-It finds the entries of the LXC by MAC, address and name, and shows what is backed up and deleted.
-Then it asks yes or no for each step (Enter means yes) and starts after the last answer:
+It finds the entries of the LXC by MAC, address and name, and how many
+backups there already are. For each step it shows exactly what is backed up or deleted and asks yes
+or no (Enter means yes). It starts after the last answer:
 
 1. Backup, protected, with a check of the file. If it fails, nothing is deleted.
 2. Pi-hole records

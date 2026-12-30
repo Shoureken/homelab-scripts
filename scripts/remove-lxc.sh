@@ -112,17 +112,17 @@ find_openwrt() {
     for m in ${mac^^}; do if has "$m" "${macs[@]}"; then mine=1; else other=1; fi; done
     [[ -n $mine ]] || continue
     if [[ -n $other ]]; then owrt_note+=("OpenWrt lease $name also has another MAC"); continue; fi
-    owrt_del+=("$s|lease $name $ip")
+    owrt_del+=("$s|static IP    ${ip:-none}  ${name:-(no name)}  ($mac)")
     add_ip "$ip"
     [[ -z $name ]] || has "$name" "${lease_names[@]}" || lease_names+=("$name")
   done <<<"$dhcp"
   while IFS='|' read -r s type name mac ip _; do
-    [[ $type == domain ]] && has "$ip" "${ips[@]}" && owrt_del+=("$s|DNS entry $name $ip")
+    [[ $type == domain ]] && has "$ip" "${ips[@]}" && owrt_del+=("$s|DNS entry    $name -> $ip")
   done <<<"$dhcp"
   while IFS='|' read -r s type name mac ip dest port; do
     [[ -n $dest ]] && has "$dest" "${ips[@]}" || continue
     if [[ $type == redirect ]]; then
-      owrt_del+=("$s|forward $name, port $port -> $dest")
+      owrt_del+=("$s|port forward ${name:-(no name)}  (port $port -> $dest)")
     else
       owrt_note+=("OpenWrt firewall $type $name mentions $dest")
     fi
@@ -152,7 +152,7 @@ is_mine() {
 # 3) Traefik: files where every server is this LXC. A file that also has others is only reported.
 find_traefik() {
   local lines f line h file_mine file_other files hosts
-  route_del=() route_note=() route_hosts=() kept_hosts=()
+  route_del=() route_info=() route_note=() route_hosts=() kept_hosts=()
   lines=$(traefik sh -c "cd $CONF_DIR && for f in *.yml *.yaml; do [ -f \"\$f\" ] && sed \"s/^/\$f|/\" \"\$f\"; done | grep -E 'Host|url:|address:'; true") ||
     die "cannot read the Traefik files"
   lines=$(grep -vE '^[^|]*\|[[:space:]]*#' <<<"$lines" || true)
@@ -172,7 +172,7 @@ find_traefik() {
         grep -oE 'Host(SNI)?\([^)]*\)' <<<"$line" | grep -oE '[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+' || true)
     done <<<"$lines"
     if [[ -n $file_mine && -z $file_other ]]; then
-      route_del+=("$f"); route_hosts+=("${hosts[@]}")
+      route_del+=("$f"); route_info+=("$f  (${hosts[*]:-no name})"); route_hosts+=("${hosts[@]}")
     else
       kept_hosts+=("${hosts[@]}")
       [[ -z $file_mine ]] || route_note+=("Traefik file $f also points to something else")
@@ -222,42 +222,76 @@ free=$(pvesm status --storage "$STORAGE" --content backup | awk 'NR == 2 && $3 =
 [[ -n $free ]] || die "storage $STORAGE is not active or does not accept backups"
 recent=$(protected_backup $(($(date +%s) - 86400))) || die "cannot list the backups on $STORAGE"
 
+# "how many|how many protected|date of the newest" of the backups this LXC already has there
+existing=$(pvesh get "/nodes/$(hostname -s)/storage/$STORAGE/content" --content backup --vmid "$ctid" --output-format json |
+  perl -MJSON::PP -MPOSIX=strftime -0777 -ne 'my @b = sort { $b->{ctime} <=> $a->{ctime} } @{decode_json($_)};
+    print scalar(@b), "|", scalar(grep { $_->{protected} } @b), "|", @b ? strftime("%Y-%m-%d %H:%M", localtime $b[0]->{ctime}) : ""')
+IFS='|' read -r n_backups n_protected newest <<<"$existing"
+
+# What each step is about, shown right above its question
+about_backup() {
+  echo "1. LAST BACKUP, protected, on $STORAGE ($free GiB free)"
+  if ((n_backups)); then
+    echo "  NOTICE: $n_backups backup(s) of this LXC already exist there, $n_protected protected. The newest is from $newest."
+    echo "  They are kept."
+    [[ -z $recent ]] || echo "  A protected one from the last 24 hours: $recent"
+  else
+    echo "  NOTICE: there is no backup of this LXC on $STORAGE yet."
+  fi
+  echo "  In the backup:"
+  grep -E '^(rootfs|mp[0-9]+: [^/])' <<<"$main" | sed 's/^/    /'
+  if [[ -n $binds ]]; then
+    echo "  NOT in the backup, and not deleted either (folders on this host):"
+    sed 's/^/    /' <<<"$binds"
+  fi
+}
+about_dns() {
+  local r s key entry
+  echo "2. PI-HOLE DNS RECORDS"
+  ((${#dns_del[@]})) || show
+  for r in "${dns_del[@]}"; do
+    IFS='|' read -r s key entry <<<"$r"
+    if [[ $key == hosts ]]; then r="A      ${entry#* } -> ${entry%% *}"; else r="CNAME  ${entry%%,*} -> ${entry#*,}"; fi
+    ((${#PIHOLE_SERVERS[@]} == 1)) || r+="  (on $s)"
+    show "$r"
+  done
+}
+about_routes() { echo "3. TRAEFIK FILES"; show "${route_info[@]}"; }
+about_owrt() { echo "4. OPENWRT STATIC IPS, DNS ENTRIES AND FIREWALL RULES"; show "${owrt_del[@]#*|}"; }
+about_lxc() {
+  echo "5. LXC $ctid ($hostname), with its disks"
+  grep -E '^(rootfs|mp[0-9]+: [^/])' <<<"$main" | sed 's/^/    /'
+  ((snapshots == 0)) || echo "    and its $snapshots snapshot(s), which are not in the backup"
+}
+
 echo
 echo "LXC $ctid ($hostname), $([[ -n $running ]] && echo running || echo stopped), addresses: ${ips[*]:-unknown}"
-echo
-echo "1. Last backup, protected, on $STORAGE ($free GiB free)"
-echo "  In the backup:"
-grep -E '^(rootfs|mp[0-9]+: [^/])' <<<"$main" | sed 's/^/    /'
-if [[ -n $binds ]]; then
-  echo "  NOT in the backup, and not deleted either (folders on this host):"
-  sed 's/^/    /' <<<"$binds"
-fi
-[[ -z $recent ]] || echo "  There is already a protected backup from the last 24 hours: $recent"
-echo "2. Pi-hole records to delete"
-show "${dns_del[@]//|/  }"
-echo "3. Traefik files to delete"
-show "${route_del[@]}"
-echo "4. OpenWrt entries to delete"
-show "${owrt_del[@]#*|}"
-echo "5. LXC to delete, with the disks listed under 1"
-((snapshots == 0)) || echo "    and its $snapshots snapshot(s), which are not in the backup"
+[[ ${#ips[@]} -gt 0 ]] || echo "NOTE: no address found, so entries that use only an address are not listed."
 if ((${#owrt_note[@]} + ${#route_note[@]})); then
-  echo "Not touched, check by hand"
+  echo "Not touched, check by hand:"
   show "${owrt_note[@]}" "${route_note[@]}"
 fi
-[[ ${#ips[@]} -gt 0 ]] || echo "NOTE: no address found, so entries that use only an address are not listed."
 echo
-[[ -z $dry ]] || { echo "Dry run: nothing changed."; exit 0; }
+if [[ -n $dry ]]; then
+  for a in about_backup about_dns about_routes about_owrt about_lxc; do $a; echo; done
+  echo "Dry run: nothing changed."
+  exit 0
+fi
 
 # 5) All the questions; nothing changes before the last answer
 do_backup= do_dns= do_route= do_owrt= do_lxc=
-if yes "1. Make the backup?"; then do_backup=1; fi
-if ((${#dns_del[@]})) && yes "2. Delete the Pi-hole records (${#dns_del[@]})?"; then do_dns=1; fi
-if ((${#route_del[@]})) && yes "3. Delete the Traefik files (${#route_del[@]})?"; then do_route=1; fi
-if ((${#owrt_del[@]})) && yes "4. Delete the OpenWrt entries (${#owrt_del[@]})?"; then do_owrt=1; fi
+about_backup
+if yes "  Make this backup?"; then do_backup=1; fi
+echo; about_dns
+if ((${#dns_del[@]})) && yes "  Delete these DNS records (${#dns_del[@]})?"; then do_dns=1; fi
+echo; about_routes
+if ((${#route_del[@]})) && yes "  Delete these files (${#route_del[@]})?"; then do_route=1; fi
+echo; about_owrt
+if ((${#owrt_del[@]})) && yes "  Delete these entries (${#owrt_del[@]})?"; then do_owrt=1; fi
+echo; about_lxc
 if [[ -n $do_backup$recent ]]; then
-  if yes "5. Delete the LXC?"; then do_lxc=1; fi
-elif yes "5. Delete the LXC WITHOUT a last backup?" N; then
+  if yes "  Delete LXC $ctid ($hostname)?"; then do_lxc=1; fi
+elif yes "  Delete LXC $ctid ($hostname) WITHOUT a last backup (newest: ${newest:-none})?" N; then
   do_lxc=1
 fi
 [[ -n $do_backup$do_dns$do_route$do_owrt$do_lxc ]] || { echo "Nothing to do."; exit 0; }
@@ -334,7 +368,7 @@ if ((${#owrt_del[@]})); then
   owrt uci commit firewall && owrt uci commit dhcp || die "OpenWrt step failed. $stopped_msg"
   owrt /etc/init.d/firewall reload || echo "WARNING: OpenWrt firewall did not reload" >&2
   owrt /etc/init.d/dnsmasq reload || echo "WARNING: OpenWrt dnsmasq did not reload" >&2
-  show "${owrt_del[@]#*|}" | sed 's/^ */deleted: /'
+  for r in "${owrt_del[@]#*|}"; do echo "deleted: $r"; done
 fi
 
 if [[ -z $do_lxc ]]; then echo; echo "Done. LXC $ctid ($hostname) was kept."; exit 0; fi

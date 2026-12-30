@@ -170,6 +170,19 @@ grep -q '^    /tank/media' "$t/out" || fail "host folder not reported"
 grep -q '1 snapshot' "$t/out" || fail "snapshots not reported"
 d=$(echo "$t"/home/removed-lxc/150-app-*); [[ -s $d/files.yml && -s $d/150.conf && -s $d/records.txt ]] || fail "no copies kept"
 
+for want in 'NOTICE: there is no backup' 'A      app.dev.example.com -> 10.0.1.50' \
+  'CNAME  web.local.example.com -> traefik.local.example.com' 'files.yml  (web.local.example.com)' \
+  'static IP    10.0.1.50  app  (AA:BB:CC:00:00:01)' 'port forward app-ssh  (port 2250 -> 10.0.1.50)' \
+  'DNS entry    app.dev.example.com -> 10.0.1.50'; do
+  grep -qF -- "$want" "$t/out" || fail "not shown: $want"
+done
+
+# backups that already exist are counted
+setup; echo '[{"volid":"a","size":5,"ctime":1700000000,"protected":1},{"volid":"b","size":5,"ctime":1750000000},{"volid":"c","size":5,"ctime":1600000000}]' >"$t/s/backups"
+run '' --dry-run 150 && grep -q 'NOTICE: 3 backup(s).*1 protected.*from 2025-06-15' "$t/out" || fail "existing backups"
+setup; echo '[{"volid":"a","size":5,"ctime":'"$(date +%s)"'}]' >"$t/s/backups"
+run 'n\nn\nn\nn\n\n' 150 && [[ ! -s $t/s/log ]] || fail "an unprotected backup counted as the last one"
+
 setup; run '' --dry-run 150 && untouched && [[ ! -s $t/s/log ]] || fail "dry run changed something"
 # an unfinished set of answers changes nothing
 for in in '' '\n' '\n\n\n\n' 'maybe\n\n\n\n\n'; do setup; ! run "$in" 150 && [[ ! -s $t/s/log ]] || fail "started after: $in"; done
