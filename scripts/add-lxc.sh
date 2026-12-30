@@ -2,6 +2,7 @@
 # Run on the Proxmox host. Asks once for everything, then runs
 # openwrt-add-host.sh (DHCP lease + Pi-hole A record) followed by
 # traefik-add-route.sh (Traefik route + Pi-hole CNAME) for one LXC.
+#   add-lxc.sh [LXC ID]
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -35,7 +36,8 @@ command -v pct >/dev/null || die "pct not found; this must run on a Proxmox host
 pct status "$TRAEFIK_CTID" | grep -q running || die "Traefik LXC $TRAEFIK_CTID is not running"
 
 # 1) LXC ID
-ask ctid "LXC ID"
+ctid=${1-}
+[[ -n $ctid ]] || ask ctid "LXC ID"
 [[ $ctid =~ ^[0-9]+$ ]] || die "LXC ID must be numeric"
 conf=/etc/pve/lxc/$ctid.conf
 [[ -f $conf ]] || die "$conf not found"

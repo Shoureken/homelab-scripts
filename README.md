@@ -10,6 +10,7 @@ example with a script from [community-scripts.org](https://community-scripts.org
 | `openwrt-add-host.sh` | Static DHCP lease on OpenWrt, `<name>.<device domain>` record on Pi-hole |
 | `traefik-add-route.sh` | Traefik route and `<name>.<service domain>` record on Pi-hole |
 | `remove-lxc.sh` | Makes a last protected backup, deletes the records above and then the LXC |
+| `restore-lxc.sh` | Restores an LXC from a backup, found by ID or name, then offers to run `add-lxc.sh` |
 | `pve-update-apps.sh` | Updates the running LXCs tagged `autoupdate` with community-scripts |
 | `homelab-env.sh`, `pihole-lib.sh` | Shared by the others, not run directly |
 
@@ -55,6 +56,20 @@ Copies of the Traefik files and the LXC's settings go to `~/removed-lxc/`.
   with a disk that is not in its backup.
 - Protected backups are never pruned. Delete them yourself when you no longer need them.
 
+## Restoring an LXC
+
+```sh
+~/scripts/restore-lxc.sh 150    # or a guest name, or part of one
+```
+
+It lists the backups of that LXC on the backup storage with ID, name and date. After you pick one, it
+asks for the new ID (the previous one is suggested if it is free), restores it, and asks whether to run
+`add-lxc.sh` for it. Enter at the list exits.
+
+- It never overwrites an existing LXC.
+- The disks go to the storage they were on, or you are asked when that is gone.
+- If another guest has the same MAC address, the restored LXC gets a new one.
+
 ## Settings
 
 Saved for the current user in `~/.config/homelab-scripts/env`, which only that user can read.
@@ -90,6 +105,7 @@ sh tests/install_test.sh
 bash tests/settings_test.sh
 bash tests/add_test.sh
 bash tests/remove_test.sh
+bash tests/restore_test.sh
 ```
 
 The hook stops commits that contain a password or a line from `.private-values`, a file you

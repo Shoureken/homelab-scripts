@@ -381,4 +381,4 @@ pct destroy "$ctid" --purge 1 || die "the records are gone but LXC $ctid was not
 [[ ! -e $conf ]] || die "$conf still exists"
 echo
 echo "Removed LXC $ctid ($hostname)."
-[[ -z $backup ]] || echo "To bring it back: pct restore $ctid $backup --storage <storage>, then add-lxc.sh"
+[[ -z $backup ]] || echo "To bring it back: $SCRIPT_DIR/restore-lxc.sh $ctid"

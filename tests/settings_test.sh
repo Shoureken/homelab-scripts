@@ -22,6 +22,7 @@ declare -A needs=(
   [traefik-add-route.sh]=$traefik
   [add-lxc.sh]="$openwrt $traefik"
   [remove-lxc.sh]="$openwrt $traefik HOMELAB_BACKUP_STORAGE"
+  [restore-lxc.sh]="$openwrt $traefik HOMELAB_BACKUP_STORAGE"
   [pve-update-apps.sh]=HOMELAB_BACKUP_STORAGE
 )
 failed=0
