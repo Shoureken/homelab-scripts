@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Run on the Proxmox host. Removes one LXC and what points to it:
 #   1. a last backup, protected, on HOMELAB_BACKUP_STORAGE
-#   2. its Pi-hole records, Traefik routes, and OpenWrt leases, forwards and DNS entries
+#   2. its Pi-hole records, Traefik routes, and OpenWrt leases, DNS entries and
+#      port forwards (add-lxc.sh no longer makes those, but older LXCs have them)
 #   3. the LXC itself
 # It first checks everything, then asks about each step (Pi-hole, Traefik, OpenWrt, LXC, backup), and
 # only then starts.
@@ -242,7 +243,7 @@ about_dns() {
   done
 }
 about_routes() { echo "2. TRAEFIK FILES"; show "${route_info[@]}"; }
-about_owrt() { echo "3. OPENWRT STATIC IPS, DNS ENTRIES AND FIREWALL RULES"; show "${owrt_del[@]#*|}"; }
+about_owrt() { echo "3. OPENWRT STATIC IPS, DNS ENTRIES AND PORT FORWARDS"; show "${owrt_del[@]#*|}"; }
 about_lxc() {
   echo "4. LXC $ctid ($hostname)"
   echo "  Deleted with it:"
@@ -360,9 +361,16 @@ for ((i = ${#owrt_del[@]} - 1; i >= 0; i--)); do
     { owrt uci revert dhcp; owrt uci revert firewall; die "OpenWrt step failed, nothing changed there. $stopped_msg"; }
 done
 if ((${#owrt_del[@]})); then
-  owrt uci commit firewall && owrt uci commit dhcp || die "OpenWrt step failed. $stopped_msg"
-  owrt /etc/init.d/firewall reload || echo "WARNING: OpenWrt firewall did not reload" >&2
-  owrt /etc/init.d/dnsmasq reload || echo "WARNING: OpenWrt dnsmasq did not reload" >&2
+  # only what was changed: an LXC without port forwards leaves the firewall alone
+  changed=()
+  for c in firewall dhcp; do
+    if printf '%s\n' "${owrt_del[@]}" | grep "^$c\." >/dev/null; then changed+=("$c"); fi
+  done
+  for c in "${changed[@]}"; do owrt uci commit "$c" || die "OpenWrt step failed. $stopped_msg"; done
+  for c in "${changed[@]}"; do
+    [[ $c == firewall ]] || c=dnsmasq
+    owrt "/etc/init.d/$c" reload || echo "WARNING: OpenWrt $c did not reload" >&2
+  done
   for r in "${owrt_del[@]#*|}"; do echo "deleted: $r"; done
 fi
 

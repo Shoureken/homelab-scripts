@@ -42,7 +42,7 @@ details above it (Enter means yes), and starts after the last answer:
 
 1. Delete the Pi-hole DNS records?
 2. Delete the Traefik files?
-3. Delete the OpenWrt static IPs, DNS entries and port forwards?
+3. Delete the OpenWrt static IPs, DNS entries and port forwards? (Older LXCs still have a forward.)
 4. Delete the LXC?
 5. Make a last backup before removal? Asked when the LXC is deleted. It is protected and made before
    anything is deleted; if it fails, nothing is deleted.

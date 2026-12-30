@@ -225,6 +225,10 @@ rm "$t/s/fail-uci"; : >"$t/s/log"
 # the Traefik files are gone already, so that question is not asked again
 run '\n\n\nn\n' 150 && ! grep -q vzdump "$t/s/log" && grep -q 'pct destroy 150' "$t/s/log" || fail "second run"
 
+# an LXC without port forwards: the firewall is left alone
+setup; echo >"$t/s/firewall"
+run '\n\n\n\n\n' 150 && did 'uci commit dhcp' && did 'dnsmasq reload' && did destroy && ! did 'firewall' || fail "touched the firewall without a forward"
+
 # another LXC with the same name: only addresses count
 setup; echo 'hostname: app' >"$t/s/conf/151.conf"
 run '\n\n\n\n\n' 150 || fail "same name"
