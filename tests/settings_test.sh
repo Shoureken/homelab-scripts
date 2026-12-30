@@ -5,7 +5,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 mkdir "$t/bin" "$t/conf"
-for c in pct curl dig lxc-info tee; do
+for c in pct curl dig lxc-info tee vzdump pvesh; do
   printf '#!/bin/sh\necho "%s $*" >>"%s/calls"\necho "status: running"\n' "$c" "$t" >"$t/bin/$c"
 done
 chmod +x "$t"/bin/*
@@ -21,6 +21,7 @@ declare -A needs=(
   [openwrt-add-host.sh]=$openwrt
   [traefik-add-route.sh]=$traefik
   [add-lxc.sh]="$openwrt $traefik"
+  [remove-lxc.sh]="$openwrt $traefik HOMELAB_BACKUP_STORAGE"
   [pve-update-apps.sh]=HOMELAB_BACKUP_STORAGE
 )
 failed=0
@@ -52,7 +53,7 @@ for f in "$root"/scripts/*.sh; do
 done
 
 # The VPN network is only needed for a guest on vmbrVPN, so it is checked once the guest is known
-for s in openwrt-add-host.sh add-lxc.sh; do
+for s in openwrt-add-host.sh add-lxc.sh remove-lxc.sh; do
   vars=()
   for n in ${needs[$s]}; do vars+=("$n=1"); done
   if run "$s" '150\n50\n\n\n\n\ny\n' "${vars[@]}"; then fail "$s ran without the VPN network"; fi

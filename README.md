@@ -9,6 +9,7 @@ example with a script from [community-scripts.org](https://community-scripts.org
 | `add-lxc.sh` | Asks everything once, then runs the next two |
 | `openwrt-add-host.sh` | Static DHCP lease and SSH forward on OpenWrt, `<name>.<device domain>` record on Pi-hole |
 | `traefik-add-route.sh` | Traefik route and `<name>.<service domain>` record on Pi-hole |
+| `remove-lxc.sh` | Makes a last protected backup, deletes the records above and then the LXC |
 | `pve-update-apps.sh` | Updates the running LXCs tagged `autoupdate` with community-scripts |
 | `homelab-env.sh`, `pihole-lib.sh` | Shared by the others, not run directly |
 
@@ -27,6 +28,24 @@ asked again.
 Scripts go to `~/scripts` (`HOMELAB_SCRIPTS_DIR` changes that). Replaced ones are kept in
 `~/scripts/.backup/`; your other files there are not touched. `HOMELAB_REF` installs a
 certain commit or tag instead of `main`.
+
+## Removing an LXC
+
+```sh
+~/scripts/remove-lxc.sh --dry-run 150   # only shows what it would do
+~/scripts/remove-lxc.sh 150
+```
+
+It finds the entries of the LXC by MAC, address and name, shows them, and goes on only after you
+type the LXC's name. Then it stops the LXC, makes a protected backup, checks it, and deletes the
+Pi-hole records, Traefik files, OpenWrt entries and the LXC, in that order. If the backup fails,
+nothing is deleted. Copies of the Traefik files and the LXC's settings go to `~/removed-lxc/`.
+
+- Folders of the host mounted in the LXC are neither backed up nor deleted. They are listed.
+- A Traefik file that also points to something else is left alone and listed.
+- It refuses the OpenWrt, Traefik and Pi-hole LXCs in the settings, a protected LXC, and an LXC
+  with a disk that is not in its backup.
+- Protected backups are never pruned. Delete them yourself when you no longer need them.
 
 ## Settings
 
@@ -60,6 +79,7 @@ Every script checks that all the settings it needs are there before it does anyt
 git config core.hooksPath .githooks   # once per clone
 sh tests/install_test.sh
 bash tests/settings_test.sh
+bash tests/remove_test.sh
 ```
 
 The hook stops commits that contain a password or a line from `.private-values`, a file you
