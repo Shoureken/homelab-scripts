@@ -3,7 +3,8 @@
 #   1. a last backup, protected, on HOMELAB_BACKUP_STORAGE
 #   2. its Pi-hole records, Traefik routes, and OpenWrt leases, forwards and DNS entries
 #   3. the LXC itself
-# It first checks everything, then asks three questions (records, LXC, backup), and only then starts.
+# It first checks everything, then asks about each step (Pi-hole, Traefik, OpenWrt, LXC, backup), and
+# only then starts.
 # If the backup fails, nothing is deleted.
 #   remove-lxc.sh [--dry-run] [LXC ID]     --dry-run only shows the plan
 set -euo pipefail
@@ -229,17 +230,9 @@ existing=$(pvesh get "/nodes/$(hostname -s)/storage/$STORAGE/content" --content 
 IFS='|' read -r n_backups n_protected newest <<<"$existing"
 
 # What each question is about, shown right above it
-about_records() {
-  echo "1. RECORDS OF LXC $ctid ($hostname)"
-  about_dns
-  echo "  Traefik files:"
-  show "${route_info[@]}"
-  echo "  OpenWrt static IPs, DNS entries and firewall rules:"
-  show "${owrt_del[@]#*|}"
-}
 about_dns() {
   local r s key entry
-  echo "  Pi-hole DNS records:"
+  echo "1. PI-HOLE DNS RECORDS"
   ((${#dns_del[@]})) || show
   for r in "${dns_del[@]}"; do
     IFS='|' read -r s key entry <<<"$r"
@@ -248,8 +241,10 @@ about_dns() {
     show "$r"
   done
 }
+about_routes() { echo "2. TRAEFIK FILES"; show "${route_info[@]}"; }
+about_owrt() { echo "3. OPENWRT STATIC IPS, DNS ENTRIES AND FIREWALL RULES"; show "${owrt_del[@]#*|}"; }
 about_lxc() {
-  echo "2. LXC $ctid ($hostname)"
+  echo "4. LXC $ctid ($hostname)"
   echo "  Deleted with it:"
   grep -E '^(rootfs|mp[0-9]+: [^/])' <<<"$main" | sed 's/^/    /'
   ((snapshots == 0)) || echo "    $snapshots snapshot(s)"
@@ -259,7 +254,7 @@ about_lxc() {
   fi
 }
 about_backup() {
-  echo "3. LAST BACKUP, protected, on $STORAGE ($free GiB free)"
+  echo "5. LAST BACKUP, protected, on $STORAGE ($free GiB free)"
   if ((n_backups)); then
     echo "  NOTICE: $n_backups backup(s) of this LXC already exist there, $n_protected protected. The newest is from $newest."
   else
@@ -278,23 +273,26 @@ if ((${#owrt_note[@]} + ${#route_note[@]})); then
 fi
 echo
 if [[ -n $dry ]]; then
-  for a in about_records about_lxc about_backup; do $a; echo; done
+  for a in about_dns about_routes about_owrt about_lxc about_backup; do $a; echo; done
   echo "Dry run: nothing changed."
   exit 0
 fi
 
 # 5) All the questions; nothing changes before the last answer
-do_records= do_lxc= do_backup=
-n_records=$((${#dns_del[@]} + ${#route_del[@]} + ${#owrt_del[@]}))
-about_records
-if ((n_records)) && yes "  Delete these records ($n_records)?"; then do_records=1; fi
+do_dns= do_route= do_owrt= do_lxc= do_backup=
+about_dns
+if ((${#dns_del[@]})) && yes "  Delete these Pi-hole records (${#dns_del[@]})?"; then do_dns=1; fi
+echo; about_routes
+if ((${#route_del[@]})) && yes "  Delete these Traefik files (${#route_del[@]})?"; then do_route=1; fi
+echo; about_owrt
+if ((${#owrt_del[@]})) && yes "  Delete these OpenWrt entries (${#owrt_del[@]})?"; then do_owrt=1; fi
 echo; about_lxc
 if yes "  Delete LXC $ctid ($hostname)?"; then
   do_lxc=1
   echo; about_backup
   if yes "  Make a last backup before removal?"; then do_backup=1; fi
 fi
-[[ -n $do_records$do_lxc ]] || { echo "Nothing to do."; exit 0; }
+[[ -n $do_dns$do_route$do_owrt$do_lxc ]] || { echo "Nothing to do."; exit 0; }
 
 # 6) Backup. The LXC is stopped first, so nothing is written after the backup.
 restart() { [[ -z $do_lxc || -z $running ]] || pct start "$ctid" || echo "WARNING: LXC $ctid is stopped" >&2; }
@@ -333,7 +331,10 @@ saved=$HOME/removed-lxc/$ctid-$hostname-$(date +%Y%m%d-%H%M%S)
 (umask 077; mkdir -p "$saved")
 cp "$conf" "$saved/"
 printf 'backup: %s\n%s\n' "${backup:-none}" "$planned" >"$saved/records.txt"
-[[ -n $do_records ]] || dns_del=() route_del=() owrt_del=()
+# only what was answered with yes
+[[ -n $do_dns ]] || dns_del=()
+[[ -n $do_route ]] || route_del=()
+[[ -n $do_owrt ]] || owrt_del=()
 for f in "${route_del[@]}"; do
   pct pull "$HOMELAB_TRAEFIK_CTID" "$CONF_DIR/$f" "$saved/$f" && [[ -s $saved/$f ]] ||
     { restart; die "could not copy $f from Traefik; nothing deleted"; }
